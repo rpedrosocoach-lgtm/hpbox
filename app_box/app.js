@@ -616,6 +616,7 @@ function bindEvents() {
     if (action === "apply-weekly-wod-editor") applyWeeklyWodEditor(target.dataset.date);
     if (action === "add-weekly-wod-benchmark") addWeeklyWodBenchmark(target.dataset.date);
     if (action === "add-strength-movement") addStrengthMovement();
+    if (action === "add-weekly-strength-catalog-movement") addWeeklyStrengthCatalogMovement();
     if (action === "add-wod-benchmark") addWodBenchmark();
     if (action === "end-class") toggleClass(target.dataset.classId, true);
     if (action === "undo-class") toggleClass(target.dataset.classId, false);
@@ -4031,7 +4032,7 @@ function renderToday() {
         ${app.state.currentRole === "athlete" && bookingPanel ? `${bookingPanel}<div style="height:12px"></div>` : ""}
         ${staffInlineMode ? renderTodayTrainingSwitcher(todayTrainingView) : ""}
         ${todayTrainingView === "hyrox" ? renderCoachHyroxTodayWorkout(workout) : renderWorkoutBlocks(workout, user, { canRegister, previewAsAthlete, staffInlineMode })}
-        ${canManage() ? `<details class="coach-management-tools"><summary>Gestão da aula</summary>${renderTodayAdminResultsPanel(workout)}${renderCoachTodayTools(workout)}</details>` : ""}
+        ${canManage() ? `<details class="coach-management-tools"><summary>Gestão da aula</summary>${renderCoachTodayTools(workout)}${renderTodayAdminResultsPanel(workout)}</details>` : ""}
       </div>
     </section>
   `;
@@ -6711,6 +6712,11 @@ function renderWeeklyStrengthModal(workout) {
           <button class="icon-button" data-action="close-weekly-planner-modal" type="button" aria-label="Fechar">×</button>
         </div>
         <div class="weekly-strength-toolbar">
+          <div class="weekly-strength-new-movement">
+            <label for="weeklyStrengthNewMovement">Novo movimento</label>
+            <input id="weeklyStrengthNewMovement" type="text" autocomplete="off" />
+            <button class="btn secondary" data-action="add-weekly-strength-catalog-movement" type="button">Guardar</button>
+          </div>
           <button class="btn secondary" data-action="toggle-weekly-strength-multi" type="button">${multi ? "Editor simples" : "Partes A / B / C"}</button>
         </div>
         ${multi ? "" : `<div class="form-grid weekly-planner-config-grid">
@@ -8715,12 +8721,13 @@ function renderBenchmarkHistoryCard(workout, user) {
 
 function renderStrengthMovementField(id, value, { label = "Movimento", className = "", disabled = false } = {}) {
   const daily = id === "workoutMovement";
+  const weekly = id.startsWith("weeklyStrength");
   return `
     <div class="field ${className}">
       <label for="catalog-${id}"><span>${label}</span></label>
       <select id="catalog-${id}" data-movement-field="${id}" aria-controls="${id}" ${disabled ? "disabled" : ""}>
         <option value="">Escolher movimento</option>
-        <option value="" data-new-movement>Novo movimento…</option>
+        ${weekly ? "" : '<option value="" data-new-movement>Novo movimento…</option>'}
       </select>
       <div class="hidden${daily ? " strength-movement-picker" : ""}">
         <input id="${id}" value="${escapeAttr(value || "")}" aria-label="Nome do novo movimento" placeholder="Nome do novo movimento" autocomplete="off" ${disabled ? "disabled" : ""} />
@@ -8752,7 +8759,14 @@ function setStrengthMovementFieldValue(field, value) {
   const select = document.getElementById(`catalog-${field.id}`);
   select.value = value;
   const isNew = select.selectedIndex < 0;
-  if (isNew) select.querySelector("[data-new-movement]").selected = true;
+  if (isNew) {
+    const newOption = select.querySelector("[data-new-movement]");
+    if (newOption) newOption.selected = true;
+    else {
+      select.add(new Option(value, value));
+      select.value = value;
+    }
+  }
   field.parentElement.classList.toggle("hidden", !isNew);
 }
 
@@ -8763,6 +8777,29 @@ function applyStrengthMovementChoice(select) {
   field.parentElement.classList.toggle("hidden", !isNew);
   field.dispatchEvent(new Event("input", { bubbles: true }));
   if (isNew) field.focus();
+}
+
+function addWeeklyStrengthCatalogMovement() {
+  if (!requireAdmin()) return;
+  const input = document.getElementById("weeklyStrengthNewMovement");
+  const name = input?.value.trim();
+  if (!name) {
+    toast("Escreve o nome do movimento primeiro.");
+    input?.focus();
+    return;
+  }
+  const existing = findMovementInCatalog(name, app.state.movements || []);
+  const movement = ensureMovementCatalogEntry(name);
+  if (!movement || !saveState()) return;
+  const modal = input.closest(".weekly-strength-modal");
+  modal?.querySelectorAll("select[data-movement-field]").forEach(select => {
+    if (movement.active !== false && !Array.from(select.options).some(option => option.value === movement.name)) {
+      select.add(new Option(movement.name, movement.name));
+    }
+  });
+  input.value = "";
+  input.focus();
+  toast(existing ? "Movimento já estava na biblioteca." : "Movimento adicionado à biblioteca.");
 }
 
 function addStrengthMovement() {

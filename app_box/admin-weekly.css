@@ -582,3 +582,104 @@ body .weekly-confirm-view .weekly-collapsible-cell .weekly-cell textarea {
   gap: 6px;
   margin-top: 6px;
 }
+.weekly-strength-modal .weekly-strength-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+}
+.weekly-strength-new-movement {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.weekly-strength-new-movement label {
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+.weekly-strength-new-movement input {
+  width: min(250px, 100%);
+  min-height: 36px;
+}
+
+/* Compact Sets e Reps header and catalogue entry. */
+.weekly-strength-modal .modal-header {
+  align-items: flex-start;
+  margin-bottom: 10px;
+}
+.weekly-strength-modal .weekly-strength-heading {
+  gap: 6px;
+  align-items: center;
+}
+.weekly-strength-modal .weekly-strength-heading h2 {
+  font-size: 1rem;
+  font-weight: 700;
+}
+.weekly-strength-modal .weekly-strength-heading select {
+  width: 180px;
+  max-width: 100%;
+  height: 38px;
+  min-height: 38px;
+  margin-left: 16px;
+  border-radius: 22px;
+  padding: 4px 14px;
+}
+.weekly-strength-modal .weekly-strength-toolbar {
+  justify-content: flex-start;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 0 0 10px;
+}
+.weekly-strength-modal .weekly-strength-new-movement {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.weekly-strength-modal .weekly-strength-new-movement label {
+  width: 62px;
+  font-size: 0.7rem;
+  line-height: 1.1;
+  text-transform: uppercase;
+  color: #64748b;
+}
+.weekly-strength-modal .weekly-strength-new-movement input {
+  width: 254px;
+  max-width: 100%;
+  height: 40px;
+  min-height: 40px;
+  border-radius: 6px;
+}
+.weekly-strength-modal .weekly-strength-toolbar .btn {
+  min-height: 36px;
+  height: 36px;
+  padding: 4px 14px;
+  border-radius: 22px;
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+.weekly-strength-modal .weekly-strength-new-movement .btn {
+  min-width: 96px;
+}
+.weekly-strength-modal .weekly-strength-toolbar > .btn {
+  min-width: 126px;
+  margin-left: 0;
+}
+@media (max-width: 600px) {
+  .weekly-strength-modal .weekly-strength-new-movement input {
+    width: min(254px, 100%);
+  }
+}
+
+.weekly-strength-modal .weekly-strength-toolbar > .btn {
+  box-sizing: border-box;
+  width: 126px;
+  min-width: 126px;
+  padding-inline: 8px;
+}
+.weekly-strength-modal .weekly-strength-new-movement .btn {
+  box-sizing: border-box;
+  width: 96px;
+  padding-inline: 8px;
+}
