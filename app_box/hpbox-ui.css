@@ -1,0 +1,262 @@
+/* Shared presentation for the HPBOX application. */
+:root {
+  --hpbox-orange: #ef6520;
+  --hpbox-focus: #f58749;
+  --hpbox-surface: #20252b;
+  --hpbox-border: #39414a;
+  --hpbox-radius: 12px;
+}
+
+.nav-icon {
+  width: 23px;
+  height: 23px;
+  flex: none;
+}
+
+.nav-button {
+  min-height: 48px;
+}
+
+.nav-button:focus-visible,
+.coach-notes-disclosure summary:focus-visible,
+.coach-management-tools summary:focus-visible {
+  outline: 2px solid var(--hpbox-focus);
+  outline-offset: 3px;
+}
+
+.coach-notes-disclosure,
+.coach-management-tools {
+  border: 1px solid var(--hpbox-border);
+  border-radius: var(--hpbox-radius);
+  padding: 10px 12px;
+  margin-top: 10px;
+}
+
+.coach-notes-disclosure summary,
+.coach-management-tools summary {
+  cursor: pointer;
+  font-weight: 700;
+  min-height: 32px;
+  display: list-item;
+  padding-block: 5px;
+}
+
+.coach-notes-disclosure summary {
+  color: #ff9a61;
+}
+
+.weekly-view-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.weekly-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 12px;
+  margin-block: 12px;
+}
+
+.weekly-overview-card {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid #cbd5df;
+  border-radius: var(--hpbox-radius);
+  background: #fff;
+  color: #17212b;
+}
+
+.weekly-overview-card > span {
+  color: #475569;
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.weekly-overview-card h3,
+.weekly-overview-card p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  body.athlete-board-view .bottom-nav {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
+  body[data-profile="athlete"] .bottom-nav {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  body[data-profile="admin"] .bottom-nav,
+  body[data-profile="coach"] .bottom-nav {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .nav-button {
+    font-size: 0.72rem;
+    gap: 4px;
+    padding-inline: 2px;
+  }
+  body.athlete-board-view .poster-zone-actions .btn {
+    min-height: 46px;
+  }
+  body[data-profile="coach"] .coach-management-tools {
+    color: #f1f5f9;
+    background: #192129;
+  }
+  body.athlete-board-view .coach-notes-disclosure {
+    background: #20252b;
+    color: #f1f5f9;
+  }
+}
+
+@media (min-width: 1024px) {
+  body.admin-desktop-view[data-profile="admin"] .app-shell {
+    box-sizing: border-box;
+    padding-left: 174px !important;
+  }
+  body.admin-desktop-view[data-profile="admin"] .bottom-nav {
+    position: fixed !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    right: auto !important;
+    width: 174px !important;
+    grid-template-columns: 1fr;
+    align-content: start;
+    gap: 8px;
+    padding: 24px 12px;
+    border-radius: 0;
+    background: #17212b;
+    color: #fff;
+    z-index: 20;
+  }
+  body.admin-desktop-view[data-profile="admin"] .bottom-nav .nav-button {
+    display: flex;
+    justify-content: flex-start;
+    align-items: center;
+    gap: 10px;
+    padding: 10px;
+    color: #e2e8f0;
+    font-size: 0.9rem;
+  }
+  body.admin-desktop-view[data-profile="admin"] .bottom-nav .nav-button.active {
+    background: #344150;
+    border-color: var(--hpbox-orange);
+    color: #fff;
+  }
+  body.admin-desktop-view[data-profile="admin"] .admin-tabs {
+    position: fixed !important;
+    top: 320px;
+    left: 0;
+    width: 174px;
+    max-height: calc(100vh - 330px);
+    overflow-y: auto;
+    display: flex !important;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 8px 12px;
+    z-index: 21;
+  }
+  body.admin-desktop-view[data-profile="admin"] .admin-tabs .tab {
+    text-align: left;
+    background: #25313d;
+    color: #e2e8f0;
+    border: 1px solid #465565;
+    min-height: 40px;
+  }
+  body.admin-desktop-view[data-profile="admin"] .admin-tabs .tab.active {
+    border-color: var(--hpbox-orange);
+    background: #344150;
+    color: #fff;
+  }
+  body.admin-desktop-view .weekly-cross-day-row .field > span,
+  body.admin-desktop-view .weekly-cross-row-label,
+  body.admin-desktop-view .weekly-day-cell {
+    font-size: 0.875rem;
+  }
+}
+
+/* Navigation between weekly and daily programming. */
+.admin-programming-navigation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 16px;
+}
+@media (min-width: 1024px) {
+  body.admin-desktop-view[data-profile="admin"] .admin-tabs {
+    background: #17212b;
+    box-sizing: border-box;
+  }
+}
+
+/* Desktop navigation for an administrator, including the other views. */
+@media (min-width: 1024px) {
+  body.admin-navigation-sidebar {
+    box-sizing: border-box;
+    width: 100% !important;
+    padding-left: 174px;
+  }
+  body.admin-navigation-sidebar .app-shell {
+    box-sizing: border-box;
+  }
+  body.admin-navigation-sidebar.admin-desktop-view .app-shell {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding-left: 0 !important;
+  }
+  body.admin-navigation-sidebar .bottom-nav:not(.hidden) {
+    position: fixed !important;
+    inset: 0 auto 0 0 !important;
+    box-sizing: border-box;
+    width: 174px !important;
+    max-width: none !important;
+    display: flex !important;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 6px;
+    padding: 14px 10px;
+    border: 0;
+    border-radius: 0;
+    background: #17212b;
+    box-shadow: none;
+    backdrop-filter: none;
+    z-index: 20;
+  }
+  body.admin-navigation-sidebar .bottom-nav .nav-button:not(.hidden) {
+    display: flex !important;
+    justify-content: flex-start;
+    align-items: center;
+    gap: 10px;
+    min-height: 42px;
+    padding: 8px 10px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    color: #e2e8f0;
+    font-size: 0.9rem;
+    text-shadow: none;
+  }
+  body.admin-navigation-sidebar .bottom-nav .nav-button.active {
+    border-color: var(--hpbox-orange) !important;
+    background: #344150 !important;
+    color: #fff !important;
+  }
+  body.admin-navigation-sidebar.admin-desktop-view .admin-tabs {
+    top: 266px !important;
+    max-height: calc(100vh - 276px);
+    margin: 0 !important;
+    padding: 8px 10px;
+  }
+  body.admin-navigation-sidebar.admin-desktop-view .admin-tabs .tab {
+    padding: 8px 10px !important;
+    font-size: 0.9rem !important;
+    min-height: 40px !important;
+  }
+}

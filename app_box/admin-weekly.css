@@ -61,6 +61,49 @@
   display: flex;
   flex-direction: column;
   gap: 0;
+  align-items: stretch;
+}
+
+.weekly-collapsible-cell {
+  min-width: 0;
+}
+
+.weekly-collapsible-cell > summary {
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.weekly-collapsible-cell > summary::-webkit-details-marker {
+  display: none;
+}
+
+.weekly-collapsible-cell > summary::after {
+  content: "−";
+  font-size: 15px;
+  line-height: 1;
+}
+
+.weekly-collapsible-cell:not([open]) > summary::after {
+  content: "+";
+}
+
+.weekly-collapsible-cell > summary:focus-visible {
+  outline: 2px solid #ef6520;
+  outline-offset: -2px;
+}
+
+body .weekly-confirm-view .weekly-collapsible-cell .weekly-cell textarea {
+  field-sizing: content;
+  height: auto;
+  min-height: 42px !important;
+  max-height: none;
+  resize: none;
+  box-sizing: border-box;
+}
+
+.weekly-collapsible-cell .weekly-cell-structured textarea {
+  margin-top: 2px;
 }
 .weekly-cross-day-row {
   padding: 0 6px 7px;
@@ -296,6 +339,156 @@
 .weekly-strength-row {
   grid-template-columns: auto minmax(80px, .45fr) minmax(220px, 1.4fr) minmax(110px, .55fr) auto;
 }
+
+.weekly-strength-modal .modal-header {
+  margin-bottom: 8px;
+}
+
+.weekly-strength-modal .weekly-strength-heading {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.weekly-strength-heading h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.weekly-strength-date {
+  color: #64748b;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+}
+
+.weekly-strength-heading select,
+.weekly-strength-heading .btn {
+  min-height: 30px;
+  height: 30px;
+  padding: 3px 12px;
+  border-radius: 20px;
+  font-size: 0.85rem;
+}
+
+.weekly-strength-heading select {
+  width: 140px;
+}
+
+.weekly-strength-heading .btn {
+  margin-left: auto;
+}
+
+.weekly-strength-modal .weekly-strength-part {
+  border-radius: 10px;
+}
+
+.weekly-strength-modal .weekly-strength-part .weekly-strength-row {
+  border: 0;
+  padding: 2px 0;
+}
+
+.weekly-strength-modal .weekly-strength-part input,
+.weekly-strength-modal .weekly-strength-part select {
+  border-radius: 20px;
+  height: 32px;
+  min-height: 32px;
+}
+
+.weekly-strength-modal .weekly-strength-part .btn,
+.weekly-strength-modal .weekly-strength-parts > .btn {
+  border-radius: 20px;
+}
+
+.weekly-strength-modal .weekly-strength-parts {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.weekly-strength-modal .weekly-strength-part {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  margin: 0;
+  border: 1px solid #d5dce3;
+  border-radius: 12px;
+}
+
+.weekly-strength-modal .weekly-strength-part .section-heading {
+  align-items: center;
+  margin: 0;
+}
+
+.weekly-strength-modal .weekly-strength-part h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.weekly-strength-modal .weekly-strength-part h3 small {
+  color: #64748b;
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.weekly-strength-modal .weekly-strength-part .builder-set-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+
+.weekly-strength-modal .weekly-strength-part .weekly-strength-row {
+  grid-template-columns: 24px minmax(56px, .45fr) minmax(130px, 3fr) minmax(64px, .6fr) auto;
+  align-items: end;
+  gap: 7px;
+  padding: 6px 8px;
+  margin: 0;
+  border: 1px solid #d5dce3;
+  border-radius: 9px;
+}
+
+.weekly-strength-modal .weekly-strength-part .field {
+  gap: 3px;
+  min-width: 0;
+}
+
+.weekly-strength-modal .weekly-strength-part .field > span,
+.weekly-strength-modal .weekly-strength-part .field > label {
+  font-size: 0.7rem;
+}
+
+.weekly-strength-modal .weekly-strength-part input,
+.weekly-strength-modal .weekly-strength-part select {
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  height: 34px;
+  padding: 4px 8px;
+  font-size: 0.9rem;
+}
+
+.weekly-strength-modal .weekly-strength-part .builder-actions {
+  margin: 0;
+  gap: 6px;
+}
+
+.weekly-strength-modal .weekly-strength-part .btn,
+.weekly-strength-modal .weekly-strength-parts > .btn {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 0.8rem;
+}
+
+@media (max-width: 560px) {
+  .weekly-strength-modal .weekly-strength-part .weekly-strength-row {
+    grid-template-columns: 24px minmax(48px, .6fr) minmax(90px, 2fr) minmax(54px, .7fr);
+  }
+  .weekly-strength-modal .weekly-strength-part .builder-remove {
+    grid-column: 2 / -1;
+    justify-self: end;
+  }
+}
 .weekly-strength-reps-mode .weekly-strength-row {
   grid-template-columns: auto minmax(260px, 1fr) auto;
 }
@@ -336,4 +529,56 @@
 @media (max-width: 1100px) {
   .weekly-programming-grid { min-width: 1530px; grid-template-columns: 90px repeat(6, minmax(240px, 1fr)); }
   .weekly-cross-columns { min-width: 1440px; grid-template-columns: repeat(6, minmax(240px, 1fr)); }
+}
+
+/* Compact Strength editor */
+.weekly-strength-modal .modal-header {
+  align-items: center;
+  margin-bottom: 6px;
+}
+.weekly-strength-modal .weekly-strength-heading {
+  justify-content: flex-start;
+}
+.weekly-strength-modal .weekly-strength-heading select {
+  width: min(180px, 42vw);
+}
+.weekly-strength-modal .weekly-strength-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin: 0 0 6px;
+}
+.weekly-strength-modal .weekly-strength-toolbar .btn {
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 18px;
+  font-size: .82rem;
+}
+.weekly-strength-modal .weekly-planner-config-grid {
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.weekly-strength-modal .weekly-strength-row {
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 9px;
+}
+.weekly-strength-modal .weekly-strength-row .field {
+  gap: 3px;
+  min-width: 0;
+}
+.weekly-strength-modal .weekly-strength-row input,
+.weekly-strength-modal .weekly-strength-row select,
+.weekly-strength-modal .weekly-strength-movement-field input,
+.weekly-strength-modal .weekly-strength-movement-field select {
+  min-width: 0;
+  width: 100%;
+  min-height: 34px;
+  height: 34px;
+  padding: 4px 9px;
+  border-radius: 18px;
+  font-size: .9rem;
+}
+.weekly-strength-modal .builder-actions {
+  gap: 6px;
+  margin-top: 6px;
 }

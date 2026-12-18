@@ -2,7 +2,7 @@
 
 const APP_CONFIG = (typeof window !== "undefined" && window.HPBOX_CONFIG) || {};
 const APP_NAME = APP_CONFIG.appName || "HPBOX";
-const APP_BUILD = "20260715-warmup-notes-position-v6";
+const APP_BUILD = "20261216-movement-picker";
 const STORAGE_KEY = APP_CONFIG.storageKey || "hpbox-pilot-v1";
 const LEGACY_STORAGE_KEYS = ["box-board-prototype-v1"];
 const ONLINE_STATE_TABLE = APP_CONFIG.onlineStateTable || "hpbox_pilot_state";
@@ -304,6 +304,7 @@ const app = {
     saving: false,
     pendingSave: false,
     pendingImmediateSave: false,
+    saveWaiters: [],
     localWritesDuringLoad: 0,
     saveTimer: null,
     refreshTimer: null,
@@ -313,6 +314,7 @@ const app = {
     lastSavedAt: "",
     remoteMode: "legacy",
     publicTvSynced: false,
+    base: null,
   },
 };
 
@@ -397,14 +399,7 @@ function getFormAutocompleteProfile(id) {
 
 function isMovementSearchField(id, field) {
   if (!id || String(field?.type || "").toLowerCase() === "hidden") return false;
-  return id === "workoutMovement"
-    || id === "weeklyStrengthMovement"
-    || id === "strengthMovementInput"
-    || id === "maxRepBuilderMovement"
-    || /^adminStrengthMovement-/.test(id)
-    || /^weeklyStrengthMovementRow-/.test(id)
-    || /^weeklyStrengthPartMovement-/.test(id)
-    || /^builderMovement-/.test(id);
+  return id === "strengthMovementInput" || /^adminStrengthMovement-/.test(id);
 }
 
 function buildSafeFormFieldName(field) {
@@ -487,6 +482,16 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 function bindEvents() {
+  document.addEventListener("toggle", (event) => {
+    const cell = event.target;
+    if (!cell.matches?.("details[data-weekly-cell]") || !cell.isConnected) return;
+    app.ui.collapsedWeeklyCells ||= new Set();
+    if (cell.open) {
+      app.ui.collapsedWeeklyCells.delete(cell.dataset.weeklyCell);
+      resizeWeeklyTextareas(cell);
+    }
+    else app.ui.collapsedWeeklyCells.add(cell.dataset.weeklyCell);
+  }, true);
   app.els.roleSelect.addEventListener("change", (event) => {
     if (!persistAdminProgrammingDraft()) return;
     app.state.currentRole = event.target.value;
@@ -599,8 +604,10 @@ function bindEvents() {
     if (action === "open-weekly-wod-editor") openWeeklyWodEditor(target.dataset.date);
     if (action === "close-weekly-planner-modal") closeWeeklyPlannerModal();
     if (action === "add-weekly-strength-row") addWeeklyStrengthRow();
+    if (action === "add-weekly-strength-movement") addWeeklyStrengthRow(true);
     if (action === "add-weekly-strength-part") addWeeklyStrengthPart();
     if (action === "add-weekly-strength-part-set") addWeeklyStrengthPartSet(Number(target.dataset.index));
+    if (action === "add-weekly-part-movement") addWeeklyStrengthPartSet(Number(target.dataset.index), true);
     if (action === "remove-weekly-strength-part-set") removeWeeklyStrengthPartSet(Number(target.dataset.index), Number(target.dataset.setIndex));
     if (action === "toggle-weekly-strength-multi") toggleWeeklyStrengthMulti();
     if (action === "remove-weekly-strength-part") removeWeeklyStrengthPart(Number(target.dataset.index));
@@ -643,6 +650,18 @@ function bindEvents() {
     if (action === "save-person") savePerson(target.dataset.userId);
     if (action === "delete-person") deletePerson(target.dataset.userId);
     if (action === "select-admin-tab") selectAdminTab(target.dataset.tab);
+    if (action === "set-weekly-overview") {
+      if (!canAdmin() || !persistAdminProgrammingDraft()) return;
+      app.ui.weeklyOverview = target.dataset.overview === "true";
+      render();
+    }
+    if (action === "open-weekly-day") {
+      if (!canAdmin() || !getWorkout(target.dataset.date) || !persistAdminProgrammingDraft()) return;
+      app.state.selectedDate = target.dataset.date;
+      app.state.activeAdminTab = "programming";
+      saveState();
+      render();
+    }
     if (action === "add-class") addClass();
     if (action === "delete-class") deleteClass(target.dataset.classId);
     if (action === "add-athlete-to-class") addAthleteToClass(target.dataset.classId, target.dataset.selectId);
@@ -651,6 +670,10 @@ function bindEvents() {
   });
 
   document.addEventListener("change", (event) => {
+    if (event.target.matches?.("select[data-movement-field]")) {
+      applyStrengthMovementChoice(event.target);
+      return;
+    }
     if (event.target.matches?.("[data-weekly-quick-field='1']")) {
       saveWeeklyQuickField(event.target);
     }
@@ -685,6 +708,7 @@ function bindEvents() {
   });
 
   document.addEventListener("input", (event) => {
+    if (event.target.matches?.(".weekly-collapsible-cell textarea")) resizeWeeklyTextareas(event.target.parentElement);
     if (event.target.id === "weeklyStrengthMovement") {
       syncWeeklyStrengthRowsFromMainMovement(event.target.value);
     }
@@ -766,14 +790,23 @@ function loadState() {
       }
     }
   } catch {
-    return createSeedState();
+    return createStartupState();
   }
   if (saved) {
     try {
       const parsed = JSON.parse(saved);
       const migrated = migrateState(parsed, { resetAthleteToToday: true });
-      const today = isoDate(new Date());
-      if (migrated && migrated.workouts?.some((workout) => workout.date === today)) {
+      if (migrated) {
+        if (Array.isArray(parsed.localSyncChanges) && window.HPBOX_STATE_SYNC) {
+          try {
+            const undo = parsed.localSyncChanges.map((edit) => ({ ...edit, before: edit.after, after: edit.before }));
+            app.online.base = window.HPBOX_STATE_SYNC.applyChanges(sharedSnapshot(parsed), undo, true).payload;
+          } catch {
+            // Recover the cached application data even if its change journal is damaged.
+            app.online.base = null;
+          }
+          delete migrated.localSyncChanges;
+        }
         return migrated;
       }
     } catch {
@@ -784,7 +817,13 @@ function loadState() {
       }
     }
   }
-  return createSeedState();
+  return createStartupState();
+}
+
+function createStartupState() {
+  if (!shouldUseOnlineSync()) return createSeedState();
+  // A new online device must not contribute demo results to an existing box.
+  return { version: CURRENT_VERSION, users: [], workouts: [], waitingForRemoteState: true };
 }
 
 function shouldUseOnlineSync() {
@@ -816,13 +855,9 @@ function initOnlineSync() {
 }
 
 function retryOnlineSync() {
-  if (!shouldUseOnlineSync()) return;
+  if (!shouldUseOnlineSync() || app.online.loading || app.online.saving) return;
   app.online.enabled = true;
   app.online.ready = false;
-  app.online.loading = false;
-  app.online.saving = false;
-  app.online.pendingSave = false;
-  app.online.pendingImmediateSave = false;
   app.online.lastError = "";
   app.online.lastErrorDetail = "";
   app.online.status = "connecting";
@@ -849,7 +884,7 @@ function retryOnlineSync() {
 }
 
 async function loadRemoteState(options = {}) {
-  if (!app.online.client || app.online.loading) return;
+  if (!app.online.client || app.online.loading || app.online.saving) return;
   const background = Boolean(options.background);
   if (background && shouldDeferRemoteRefreshForEditing()) {
     scheduleOnlineRefresh();
@@ -868,33 +903,36 @@ async function loadRemoteState(options = {}) {
     const loadedRemote = await fetchRemotePayload();
 
     if (background && shouldDeferRemoteRefreshForEditing()) {
-      app.online.ready = true;
-      app.online.status = "online";
-      app.online.lastError = "";
-      app.online.lastErrorDetail = "";
-      app.online.lastSavedAt = loadedRemote.updatedAt || app.online.lastSavedAt || "";
       scheduleOnlineRefresh();
       return;
     }
 
-    if (loadedRemote?.payload) {
+    if (loadedRemote.payload) {
       app.online.remoteMode = loadedRemote.mode || app.online.remoteMode || "legacy";
-      const merged = mergeRemoteState(loadedRemote.payload);
-      if (merged) {
-        app.state = merged;
-        interactionNotice = markInteractionNotificationsAsRead(getSessionUser());
-        persistLocalState();
-        shouldSaveMergedState = remotePayloadNeedsSave(loadedRemote.payload, app.state) || Boolean(interactionNotice);
-      }
+      const onlineBase = structuredRemoteCopy(loadedRemote.payload);
+      const merged = app.online.base
+        ? stateWithSharedPayload(rebaseLocalChanges(onlineBase, window.HPBOX_STATE_SYNC.changesSince(app.online.base, sharedSnapshot(app.state))))
+        : mergeRemoteState(loadedRemote.payload);
+      if (!merged) throw new Error("remote-state-invalid");
+      app.state = merged;
+      app.online.base = onlineBase;
+      interactionNotice = markInteractionNotificationsAsRead(getSessionUser());
+      persistLocalState();
+      shouldSaveMergedState = window.HPBOX_STATE_SYNC.changesSince(onlineBase, sharedSnapshot(app.state)).length > 0;
+      const revisionChanged = loadedRemote.updatedAt !== app.online.lastSavedAt;
       app.online.lastSavedAt = loadedRemote.updatedAt || "";
-      if (app.state && !app.online.publicTvSynced) {
+      if (loadedRemote.needsSave) await loadedRemote.repair();
+      if (revisionChanged || loadedRemote.needsSave || !app.online.publicTvSynced) {
         app.online.publicTvSynced = await uploadPublicTvState(
-          createRemotePayload(app.state),
+          loadedRemote.payload,
           loadedRemote.updatedAt || new Date().toISOString()
         );
       }
     } else {
-      await uploadRemoteState(true);
+      const initialState = app.state.waitingForRemoteState ? createSeedState() : app.state;
+      if (!(await uploadRemoteState(loadedRemote.mode, initialState))) return;
+      app.state = initialState;
+      persistLocalState();
     }
 
     app.online.ready = true;
@@ -902,16 +940,19 @@ async function loadRemoteState(options = {}) {
     app.online.lastError = "";
     app.online.lastErrorDetail = "";
     scheduleOnlineRefresh();
-    render();
+    if (!background || !shouldDeferRemoteRefreshForEditing()) render();
     if (interactionNotice) toast(interactionNotice, 6200);
   } catch (error) {
+    app.online.ready = false;
     app.online.status = "local-fallback";
     app.online.lastError = error?.message === "remote-load-timeout" ? "remote-load-timeout" : "remote-load-failed";
     app.online.lastErrorDetail = describeOnlineError(error);
     refreshOnlineUi();
+    scheduleOnlineRefresh();
   } finally {
     app.online.loading = false;
-    if (shouldSaveMergedState || app.online.pendingSave) {
+    if (!app.online.ready) app.online.saveWaiters.splice(0).forEach((resolve) => resolve(false));
+    if (app.online.ready && (shouldSaveMergedState || app.online.pendingSave)) {
       const shouldFlushImmediately = app.online.pendingImmediateSave;
       app.online.pendingSave = false;
       app.online.pendingImmediateSave = false;
@@ -971,9 +1012,30 @@ async function fetchRemotePayload() {
   return window.HPBOX_STATE_SYNC.fetchRemotePayload(app.online.client, getRemoteStateAdapterOptions());
 }
 
-async function saveRemotePayload(payload, updatedAt = new Date().toISOString()) {
+async function saveRemotePayload(payload, updatedAt, initializeMode, expected, mode) {
   if (!window.HPBOX_STATE_SYNC?.saveRemotePayload) throw new Error("remote-state-adapter-missing");
-  return window.HPBOX_STATE_SYNC.saveRemotePayload(app.online.client, payload, getRemoteStateAdapterOptions(updatedAt));
+  return window.HPBOX_STATE_SYNC.saveRemotePayload(app.online.client, payload, { ...getRemoteStateAdapterOptions(updatedAt), initializeMode, expected, mode });
+}
+
+function structuredRemoteCopy(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function sharedSnapshot(state) {
+  return structuredRemoteCopy(createRemotePayload(state));
+}
+
+function stateWithSharedPayload(payload) {
+  return migrateState({ ...app.state, ...structuredRemoteCopy(payload), waitingForRemoteState: false });
+}
+
+function rebaseLocalChanges(remote, edits) {
+  const sync = window.HPBOX_STATE_SYNC;
+  const merged = sync.applyChanges(remote, edits, false);
+  if (!merged.conflicts.length) return merged.payload;
+  const fields = merged.conflicts.slice(0, 4).join("\n");
+  const useLocal = window.confirm(`Dois dispositivos alteraram os mesmos dados:\n${fields}\n\nOK aplica a tua alteração nesses campos. Cancelar mantém a versão online. As restantes alterações são combinadas.`);
+  return useLocal ? sync.applyChanges(remote, edits, true).payload : merged.payload;
 }
 
 
@@ -1139,20 +1201,20 @@ function createTvPublicPayload(sourceState) {
 async function uploadPublicTvState(sourceState, updatedAt = new Date().toISOString()) {
   if (!app.online.client || !sourceState) return false;
   try {
-    const { error } = await withOnlineRequestTimeout(
-      app.online.client
-        .from(ONLINE_PUBLIC_STATE_TABLE)
-        .upsert(
-          {
-            id: ONLINE_PUBLIC_STATE_ID,
-            payload: createTvPublicPayload(sourceState),
-            updated_at: updatedAt,
-          },
-          { onConflict: "id" }
-        ),
-      "tv-public-save-timeout"
-    );
-    return !error;
+    const table = () => app.online.client.from(ONLINE_PUBLIC_STATE_TABLE);
+    const head = await withOnlineRequestTimeout(table().select("updated_at").eq("id", ONLINE_PUBLIC_STATE_ID).maybeSingle(), "tv-public-load-timeout");
+    if (head.error) return false;
+    if (Date.parse(head.data?.updated_at) > Date.parse(updatedAt)) return true;
+    const row = { id: ONLINE_PUBLIC_STATE_ID, payload: createTvPublicPayload(sourceState), updated_at: updatedAt };
+    let write;
+    if (head.data) {
+      write = table().update(row).eq("id", row.id);
+      write = head.data.updated_at == null ? write.is("updated_at", null) : write.eq("updated_at", head.data.updated_at);
+    } else {
+      write = table().upsert(row, { onConflict: "id", ignoreDuplicates: true });
+    }
+    const result = await withOnlineRequestTimeout(write.select("id"), "tv-public-save-timeout");
+    return !result.error && result.data?.length === 1;
   } catch {
     return false;
   }
@@ -1173,9 +1235,8 @@ function sanitizeUserForRemotePayload(user = {}) {
 }
 
 function getRecordSyncTimestamp(record = {}) {
-  const raw = record.updatedAt || record.modifiedAt || record.createdAt || record.endedAt || "";
-  const time = raw ? new Date(raw).getTime() : 0;
-  return Number.isFinite(time) ? time : 0;
+  return Math.max(...[record.updatedAt, record.modifiedAt, record.usedAt, record.endedAt, record.createdAt]
+    .map((value) => Date.parse(value) || 0));
 }
 
 function pickNewestRecord(first = {}, second = {}) {
@@ -1307,6 +1368,7 @@ function mergeRemoteState(remotePayload) {
   return migrateState({
     ...localState,
     ...remotePayload,
+    waitingForRemoteState: false,
     users: filterDeletedUsers(mergeUsersByLogin(remotePayload.users, localPayload.users), deletedUsers),
     movements: mergeRecordsById(remotePayload.movements, localPayload.movements),
     benchmarks: mergeRecordsById(remotePayload.benchmarks, localPayload.benchmarks),
@@ -1316,6 +1378,7 @@ function mergeRemoteState(remotePayload) {
     deletedClasses: mergeDeletedClassMarkers(remotePayload.deletedClasses, localPayload.deletedClasses),
     deletedWeeks,
     deletedUsers,
+    deletedFeed,
     results: mergeRecordsById(remotePayload.results, localPayload.results),
     resultEvents: mergeRecordsById(remotePayload.resultEvents, localPayload.resultEvents),
     prs: mergeRecordsById(remotePayload.prs, localPayload.prs),
@@ -1339,122 +1402,6 @@ function mergeRemoteState(remotePayload) {
   });
 }
 
-function remotePayloadNeedsSave(remotePayload, mergedState) {
-  const remote = createRemotePayload(remotePayload || {});
-  const merged = createRemotePayload(mergedState || {});
-  return (
-    hasRecordsMissingFromRemote(remote.users, merged.users, (user) =>
-      normalizeLoginName(user.loginName || user.id || user.name)
-    ) ||
-    hasRecordsMissingFromRemote(remote.movements, merged.movements, movementSyncKey) ||
-    hasRecordsMissingFromRemote(remote.benchmarks, merged.benchmarks, (record) => record.id || record.name) ||
-    hasRecordsMissingFromRemote(remote.workouts, merged.workouts, workoutSyncKey) ||
-    hasRecordsMissingFromRemote(remote.hyroxWorkouts, merged.hyroxWorkouts, hyroxWorkoutSyncKey) ||
-    hasRecordsMissingFromRemote(remote.classes, merged.classes, classSyncKey) ||
-    hasRecordsMissingFromRemote(remote.deletedUsers, merged.deletedUsers, deletedUserSyncKey) ||
-    hasRecordsMissingFromRemote(remote.deletedClasses, merged.deletedClasses, deletedClassSyncKey) ||
-    hasRecordsMissingFromRemote(remote.deletedWeeks, merged.deletedWeeks, deletedWeekSyncKey) ||
-    hasRecordsMissingFromRemote(remote.deletedFeed, merged.deletedFeed, deletedFeedSyncKey) ||
-    hasRecordsMissingFromRemote(remote.results, merged.results, resultSyncKey) ||
-    hasRecordsMissingFromRemote(remote.resultEvents, merged.resultEvents, resultEventSyncKey) ||
-    hasRecordsMissingFromRemote(remote.prs, merged.prs, prSyncKey) ||
-    hasRecordsMissingFromRemote(remote.feed, merged.feed, feedSyncKey) ||
-    notificationsNeedSave(remote.notifications, merged.notifications) ||
-    hasRecordsMissingFromRemote(remote.workoutUnlocks, merged.workoutUnlocks, workoutUnlockSyncKey) ||
-    hasRecordsMissingFromRemote(remote.masterPins, merged.masterPins, (record) => record.id || record.code)
-    || remotePayloadHasOrphanedUserReferences(remote, merged)
-  );
-}
-
-function notificationsNeedSave(remoteRecords = [], mergedRecords = []) {
-  const remoteById = new Map(normalizeNotifications(remoteRecords).map((record) => [record.id, record]));
-  return normalizeNotifications(mergedRecords).some((record) => {
-    const remote = remoteById.get(record.id);
-    return !remote || String(remote.readAt || "") !== String(record.readAt || "");
-  });
-}
-
-function hasRecordsMissingFromRemote(remoteRecords = [], mergedRecords = [], keyFn) {
-  const remoteKeys = new Set(
-    (remoteRecords || [])
-      .map((record) => String(keyFn(record) || ""))
-      .filter(Boolean)
-  );
-
-  return (mergedRecords || []).some((record) => {
-    const key = String(keyFn(record) || "");
-    return key && !remoteKeys.has(key);
-  });
-}
-
-function remotePayloadHasOrphanedUserReferences(remotePayload = {}, mergedState = {}) {
-  const knownUserIds = new Set((mergedState.users || []).map((user) => String(user?.id || "")));
-  const isUnknownUser = (userId) => !knownUserIds.has(String(userId || ""));
-  const hasUnknownBoost = (reactions) => normalizeReactions(reactions).boostBy.some(isUnknownUser);
-  const hasUnknownResultData = (result) => {
-    const reactions = normalizeResultReactionModes(result);
-    return (
-      isUnknownUser(result?.userId) ||
-      normalizeResultComments(result?.comments).some((comment) => isUnknownUser(comment.userId)) ||
-      hasUnknownBoost(reactions.strength) ||
-      hasUnknownBoost(reactions.metcon)
-    );
-  };
-
-  return (
-    (remotePayload.classes || []).some((classEntry) =>
-      [...(classEntry.attendees || []), ...(classEntry.present || []), ...(classEntry.absent || [])].some(isUnknownUser)
-    ) ||
-    (remotePayload.results || []).some(hasUnknownResultData) ||
-    (remotePayload.resultEvents || []).some(
-      (event) =>
-        isUnknownUser(event.userId) ||
-        (event.actorId && isUnknownUser(event.actorId))
-    ) ||
-    (remotePayload.prs || []).some((pr) => isUnknownUser(pr.userId)) ||
-    (remotePayload.feed || []).some(
-      (item) => isUnknownUser(item.userId) || hasUnknownBoost(item.reactions)
-    ) ||
-    (remotePayload.notifications || []).some(
-      (notification) =>
-        isUnknownUser(notification.userId) ||
-        (notification.actorId && isUnknownUser(notification.actorId))
-    ) ||
-    (remotePayload.workoutUnlocks || []).some((unlock) => isUnknownUser(unlock.userId || unlock.athleteId)) ||
-    (remotePayload.masterPins || []).some((pin) => isUnknownUser(pin.userId || pin.athleteId))
-  );
-}
-
-function workoutSyncKey(record = {}) {
-  return syncKey([
-    record.id || record.date,
-    record.date,
-    record.title,
-    record.movement,
-    record.movementId,
-    record.strengthRepTarget,
-    serializeSyncValue(record.legacyMovementMigration),
-    record.scoreType,
-    record.prType,
-    record.unlockTime,
-    record.blocks?.warmup,
-    record.blocks?.warmupNotes,
-    record.blocks?.strength,
-    record.blocks?.strengthPublicNotes,
-    record.blocks?.strengthNotes,
-    record.blocks?.metcon,
-    record.blocks?.notes,
-  ]);
-}
-
-function movementSyncKey(record = {}) {
-  return String(record.id || movementSlug(record.name || "")).trim();
-}
-
-function classSyncKey(record = {}) {
-  return syncKey([record.id || record.date, record.date, record.time, record.endTime, record.duration]);
-}
-
 function deletedClassSyncKey(record = {}) {
   return syncKey([record.date, record.time]);
 }
@@ -1469,43 +1416,6 @@ function deletedWeekSyncKey(record = {}) {
 
 function deletedFeedSyncKey(record = {}) {
   return String(record.key || record.id || record.feedId || feedSyncKey(record)).trim();
-}
-
-function resultSyncKey(record = {}) {
-  return syncKey([
-    record.userId,
-    normalizeWorkoutTeamMode(record.teamMode),
-    serializeSyncValue(getResultTeamUserIds(record)),
-    record.createdBy,
-    record.workoutId || record.workoutDate || getWorkoutDateFromId(record.workoutId),
-    record.strengthScore,
-    record.strengthLoad || record.load,
-    record.prType,
-    record.prRawValue,
-    record.strengthMovement,
-    record.strengthMovementId,
-    serializeSyncValue(record.strengthSets),
-    record.metconScore || record.score,
-    record.metconLevel || record.level,
-    record.benchmarkId,
-  ]);
-}
-
-function resultEventSyncKey(record = {}) {
-  return String(record.id || syncKey([record.resultId, record.action, record.mode, record.createdAt])).trim();
-}
-
-function prSyncKey(record = {}) {
-  return syncKey([
-    record.userId,
-    record.movement,
-    record.movementId,
-    record.prType,
-    record.rawValue || record.value,
-    record.sourceLoad,
-    record.sourceReps,
-    record.date,
-  ]);
 }
 
 function feedSyncKey(record = {}) {
@@ -1532,17 +1442,10 @@ function normalizeSyncPart(value) {
     .toLowerCase();
 }
 
-function serializeSyncValue(value) {
-  if (value === undefined || value === null) return "";
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
-}
-
 function persistLocalState() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(app.state));
+  const cache = { ...app.state };
+  if (app.online.base) cache.localSyncChanges = window.HPBOX_STATE_SYNC.changesSince(app.online.base, sharedSnapshot(cache));
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(cache));
   for (const legacyKey of LEGACY_STORAGE_KEYS) {
     try {
       localStorage.removeItem(legacyKey);
@@ -1557,7 +1460,7 @@ function queueRemoteStateSave() {
   app.online.localWritesDuringLoad += app.online.loading ? 1 : 0;
   if (app.online.saveTimer) window.clearTimeout(app.online.saveTimer);
   app.online.saveTimer = window.setTimeout(() => {
-    uploadRemoteState(false);
+    uploadRemoteState();
   }, ONLINE_SAVE_DEBOUNCE_MS);
 }
 
@@ -1581,20 +1484,25 @@ function refreshRemoteStateNow() {
 
 function flushRemoteStateSave() {
   if (!app.online.enabled || !app.online.client) return false;
-  if (app.online.loading) {
+  if (app.online.loading || app.online.saving) {
     app.online.pendingSave = true;
-    return false;
+    app.online.pendingImmediateSave = true;
+    return new Promise((resolve) => app.online.saveWaiters.push(resolve));
   }
   if (app.online.saveTimer) {
     window.clearTimeout(app.online.saveTimer);
     app.online.saveTimer = null;
   }
-  return uploadRemoteState(false);
+  const waiters = app.online.saveWaiters.splice(0);
+  return uploadRemoteState().then((saved) => {
+    waiters.forEach((resolve) => resolve(saved));
+    return saved;
+  });
 }
 
-async function uploadRemoteState(isInitialUpload = false) {
+async function uploadRemoteState(initializeMode = "", state = app.state) {
   if (!app.online.client || !app.state) return false;
-  if (app.online.loading && !isInitialUpload) {
+  if (!initializeMode && (app.online.loading || !app.online.ready)) {
     app.online.pendingSave = true;
     return false;
   }
@@ -1604,32 +1512,47 @@ async function uploadRemoteState(isInitialUpload = false) {
   }
 
   app.online.saving = true;
-  app.online.status = isInitialUpload ? "initial-upload" : "saving";
+  app.online.status = initializeMode ? "initial-upload" : "saving";
   renderOnlineStatus();
 
   try {
-    const payload = createRemotePayload(app.state);
-    const savedAt = new Date().toISOString();
-    const savedRemote = await saveRemotePayload(payload, savedAt);
-    if (savedRemote?.mode) app.online.remoteMode = savedRemote.mode;
-    app.online.publicTvSynced = await uploadPublicTvState(payload, savedAt);
+    const sent = sharedSnapshot(state);
+    const confirmed = await commitSharedSnapshot(sent, initializeMode);
+    if (!initializeMode) {
+      // Capture edits made while the network request was in flight before replacing the UI state.
+      const later = window.HPBOX_STATE_SYNC.changesSince(sent, sharedSnapshot(app.state));
+      app.state = stateWithSharedPayload(rebaseLocalChanges(confirmed.payload, later));
+      if (later.length) app.online.pendingSave = true;
+    }
+    app.online.base = confirmed.payload;
+    app.online.remoteMode = confirmed.mode;
+    if (!initializeMode) {
+      try { persistLocalState(); } catch { toast("Dados guardados online. O armazenamento local está indisponível."); }
+    }
+    if (confirmed.written || !app.online.publicTvSynced) {
+      app.online.publicTvSynced = await uploadPublicTvState(confirmed.payload, confirmed.updatedAt);
+    }
     app.online.ready = true;
     app.online.status = "online";
     app.online.lastError = "";
     app.online.lastErrorDetail = "";
-    app.online.lastSavedAt = savedAt;
+    app.online.lastSavedAt = confirmed.updatedAt;
     scheduleOnlineRefresh();
     refreshOnlineUi();
     return true;
   } catch (error) {
+    app.online.ready = false;
     app.online.status = "local-fallback";
     app.online.lastError = error?.message === "remote-save-timeout" ? "remote-save-timeout" : "remote-save-failed";
     app.online.lastErrorDetail = describeOnlineError(error);
+    if (error?.message === "remote-migration-required") toast("A gravação aguarda a instalação de atomic_state_save.sql no Supabase.");
     refreshOnlineUi();
+    scheduleOnlineRefresh();
     return false;
   } finally {
     app.online.saving = false;
-    if (app.online.pendingSave) {
+    if (!app.online.ready) app.online.saveWaiters.splice(0).forEach((resolve) => resolve(false));
+    if (app.online.ready && app.online.pendingSave) {
       const shouldFlushImmediately = app.online.pendingImmediateSave;
       app.online.pendingSave = false;
       app.online.pendingImmediateSave = false;
@@ -1637,6 +1560,36 @@ async function uploadRemoteState(isInitialUpload = false) {
       else queueRemoteStateSave();
     }
   }
+}
+
+async function commitSharedSnapshot(local, initializeMode) {
+  if (initializeMode) {
+    const updatedAt = new Date().toISOString();
+    await saveRemotePayload(local, updatedAt, initializeMode);
+    return { payload: local, updatedAt, mode: initializeMode, written: true };
+  }
+  const sync = window.HPBOX_STATE_SYNC;
+  let base = app.online.base;
+  let mode = app.online.remoteMode;
+  let updatedAt = app.online.lastSavedAt;
+  if (!base) throw new Error("remote-base-missing");
+  let changes = sync.changesSince(base, local);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (!changes.length) return { payload: base, mode, updatedAt, written: false };
+    const next = rebaseLocalChanges(base, changes);
+    // Keep conflict decisions across retries, even when both devices keep editing.
+    changes = sync.changesSince(base, next);
+    if (!changes.length) return { payload: base, mode, updatedAt, written: false };
+    const saved = await saveRemotePayload(next, updatedAt, "", base, mode);
+    if (!saved.conflict) return { payload: next, mode, updatedAt: saved.updatedAt, written: true };
+    const fresh = await fetchRemotePayload();
+    if (!fresh.payload) throw new Error("remote-state-missing");
+    if (fresh.needsSave) await fresh.repair();
+    base = fresh.payload;
+    mode = fresh.mode;
+    updatedAt = fresh.updatedAt;
+  }
+  throw new Error("remote-busy");
 }
 
 function withOnlineRequestTimeout(request, timeoutMessage) {
@@ -1743,6 +1696,7 @@ function migrateState(state, options = {}) {
     const blocks = normalizeWorkoutBlocks(workout);
     const normalizedWorkout = {
       ...workout,
+      ...(workout.movement === "Movimento principal" ? { movement: "", movementId: "" } : {}),
       blocks,
       teamMode: normalizeWorkoutTeamMode(workout.teamMode),
       wodKind: normalizeWodKind(workout.wodKind || (workout.isBenchmark || workout.benchmarkId ? "benchmark" : "normal")),
@@ -2197,6 +2151,11 @@ function normalizeWorkoutBlocks(workout) {
     metcon: String(readBlockValue("metcon", ["wod", "workout"])),
     notes: String(readBlockValue("notes", ["wodNotes", "metconNotes", "coachNotesWod"])),
   };
+  // Early versions stored the prompts themselves in each newly created week.
+  if (blocks.warmup === "Adicionar warm-up") blocks.warmup = "";
+  if (blocks.strength === "Adicionar força / skill") blocks.strength = "";
+  if (blocks.metcon === "Adicionar metcon") blocks.metcon = "";
+  if (blocks.notes === "Adicionar notas e opções scaled.") blocks.notes = "";
   if (
     (workout.title === "Benchmark Friday" || workout.movement === "Deadlift") &&
     [LEGACY_DEADLIFT_STRENGTH, PREVIOUS_DEADLIFT_STRENGTH].includes(String(blocks.strength || "").replace(/\r\n/g, "\n").trim())
@@ -2253,7 +2212,7 @@ function getStrengthScoreTypeLabel(strengthType = "load") {
 
 function usesStrengthSetLoadEntry(workout) {
   const strengthType = getEffectiveStrengthScoreType(workout);
-  return strengthType === "load" && (normalizeStrengthParts(workout?.strengthParts).length > 0 || parseComplexRowsFromText(workout?.blocks?.strength || "", workout?.movement || "").length > 0);
+  return strengthType === "load" && (normalizeStrengthParts(workout?.strengthParts).length > 0 || getPlannedStrengthRows(workout).length > 0 || getTimedStrengthRows(workout).length > 0);
 }
 
 function hasStructuredStrengthRows(workout) {
@@ -2607,7 +2566,7 @@ function render() {
   renderSessionTools(sessionUser);
 
   if (!sessionUser) {
-    document.body?.classList?.remove("athlete-board-view", "admin-desktop-view");
+    document.body?.classList?.remove("athlete-board-view", "admin-desktop-view", "admin-navigation-sidebar");
     renderLoggedOut();
     return;
   }
@@ -2624,6 +2583,8 @@ function render() {
   const previewingTrainingAsStaff = canManage() && app.state.activeView === "today";
   const athleteBoardMode = sessionUser.role === "athlete" || previewingTrainingAsStaff;
   const adminDesktopMode = canManage() && app.state.activeView === "admin";
+  document.body.dataset.profile = sessionUser.role;
+  document.body?.classList?.toggle("admin-navigation-sidebar", sessionUser.role === "admin");
   document.body?.classList?.toggle("athlete-board-view", athleteBoardMode);
   document.body?.classList?.toggle("admin-desktop-view", adminDesktopMode);
 
@@ -2640,7 +2601,19 @@ function render() {
   if (app.state.activeView === "leaderboard") renderLeaderboard();
   if (app.state.activeView === "prs") renderPrs();
   if (app.state.activeView === "community") renderCommunity();
-  if (app.state.activeView === "admin") renderAdmin();
+  if (app.state.activeView === "admin") {
+    renderAdmin();
+    resizeWeeklyTextareas(app.els.workspace);
+  }
+}
+
+function resizeWeeklyTextareas(root) {
+  if (!root || globalThis.CSS?.supports?.("field-sizing", "content")) return;
+  root.querySelectorAll(".weekly-collapsible-cell textarea, .weekly-cell textarea").forEach(field => {
+    if (!field.closest("details")?.open && field.closest("details")) return;
+    field.style.height = "0px";
+    field.style.height = `${field.scrollHeight + 2}px`;
+  });
 }
 
 function renderSessionTools(sessionUser) {
@@ -2828,13 +2801,26 @@ function getWorkoutStrengthDisplayText(workout) {
   if (description) return description;
   return normalizeStrengthParts(workout?.strengthParts).length
     ? strengthPartsPrescription(workout.strengthParts)
-    : compactStrengthPrescriptionText(blocks.strength, workout?.movement || "");
+    : getEditableStrengthText(workout, blocks.strength);
+}
+
+function getEditableStrengthText(workout, text = workout?.blocks?.strength || "") {
+  if (workout?.strengthParts?.length || getSimpleStrengthPlan(workout)) return text;
+  return compactStrengthPrescriptionText(text, workout?.movement || "");
+}
+
+function readDailyStrengthText(workout) {
+  const field = document.getElementById("workoutStrength");
+  if (!field || field.value.trim() === field.defaultValue.trim()) return workout.blocks?.strength || "";
+  delete workout.strengthParts;
+  delete workout.strengthPlan;
+  return field.value.trim();
 }
 
 function compactStrengthPrescriptionText(text, fallbackMovement = "") {
   const raw = String(text || "").trim();
   if (!raw) return "";
-  if (/(?:^|\n)\s*[A-H]\)\s*Every\b/i.test(raw)) return raw;
+  if (/(?:^|\n)\s*[A-H]\)\s*(?:Every\b|\d+\s+sets?\b)/i.test(raw)) return raw;
   const rows = parseComplexRowsFromText(raw, fallbackMovement);
   if (rows.length < 2) return raw;
   const intro = raw
@@ -2909,12 +2895,12 @@ function renderAthletePosterBlock({ tone, label, body, workout, user, mode, canR
     <div class="poster-zone-wrap poster-zone-wrap-${escapeAttr(mode)}">
       <article id="workout-zone-${escapeAttr(mode)}" class="poster-template-zone ${tone ? `poster-${tone}` : ""} ${isFocused ? "poster-zone-focused" : ""}" data-zone-title="${escapeAttr(label)}">
         <div class="poster-zone-header" aria-hidden="true"></div>
-        ${staffNotesPanel}
         <div class="poster-zone-body">
           <div class="poster-zone-copy${copyClass}">
             <div class="poster-zone-main-copy"><pre>${escapeHtml(formatPosterWorkoutText(body, mode, workout))}</pre></div>
             ${strengthPublicNotes && !isStrengthPublicDescriptionPrimary(body, workout) ? renderStrengthPublicNotesBox(strengthPublicNotes, "poster") : ""}
             ${strengthStats}
+            ${staffNotesPanel ? `<details class="coach-notes-disclosure"><summary>Coach Notes · ${escapeHtml(label)}</summary>${staffNotesPanel}</details>` : ""}
           </div>
           ${benchmarkHistory}
           ${
@@ -3258,7 +3244,14 @@ function getStrengthComplexRows(workout, existing) {
       return partRows;
     });
   }
-  const parsedRows = parseComplexRowsFromText(workout.blocks?.strength || "", workout.movement);
+  const timedRows = getTimedStrengthRows(workout);
+  if (timedRows.length) {
+    return timedRows.map((row, index) => {
+      const saved = savedRows[index] || {};
+      return { ...row, load: saved.load || "", status: saved.status || (saved.load ? "done" : "") };
+    });
+  }
+  const parsedRows = getPlannedStrengthRows(workout);
   if (parsedRows.length) {
     const emomCount = getEmomRepeatCount(getComplexBuilderIntro(workout));
     const plannedRows =
@@ -3286,6 +3279,30 @@ function getStrengthComplexRows(workout, existing) {
     load: "",
     status: "skipped",
   }];
+}
+
+function getTimedStrengthRows(workout) {
+  if (getSimpleStrengthPlan(workout)) return [];
+  const text = workout?.blocks?.strength || workout?.blocks?.strengthPublicNotes || "";
+  const rows = [];
+  let part = "";
+  let count = 0;
+  for (const raw of String(text).split(/\r?\n/)) {
+    const line = raw.trim();
+    const heading = line.match(/^([A-H])\)\s*Every\s+\d{1,2}:\d{2}\s*[×x]\s*(\d+)\s*sets?\b/i);
+    if (heading) {
+      part = heading[1].toUpperCase();
+      count = Math.min(30, Number(heading[2]));
+      continue;
+    }
+    if (!count) continue;
+    const parsed = parseComplexRowsFromText(line, workout?.movement);
+    if (!parsed.length) continue;
+    const row = parsed[0];
+    for (let index = 0; index < count; index += 1) rows.push({ ...row, part });
+    count = 0;
+  }
+  return rows;
 }
 
 function parseComplexRowsFromText(text, fallbackMovement = "") {
@@ -3985,7 +4002,7 @@ function renderToday() {
     <section class="panel ${canRegister || previewAsAthlete ? "athlete-training-shell" : ""}">
       <div class="panel-header">
         <div>
-          <span class="panel-kicker">${escapeHtml(formatDateLong(workout.date))}</span>
+          <span class="panel-kicker">${staffInlineMode ? "Vista Coach · " : ""}${escapeHtml(formatDateLong(workout.date))}</span>
           <h2 class="panel-title">${escapeHtml(todayHeaderTitle)}</h2>
           <div class="meta-row">
             ${
@@ -4014,7 +4031,7 @@ function renderToday() {
         ${app.state.currentRole === "athlete" && bookingPanel ? `${bookingPanel}<div style="height:12px"></div>` : ""}
         ${staffInlineMode ? renderTodayTrainingSwitcher(todayTrainingView) : ""}
         ${todayTrainingView === "hyrox" ? renderCoachHyroxTodayWorkout(workout) : renderWorkoutBlocks(workout, user, { canRegister, previewAsAthlete, staffInlineMode })}
-        ${canManage() ? renderCoachTodayTools(workout) : ""}
+        ${canManage() ? `<details class="coach-management-tools"><summary>Gestão da aula</summary>${renderTodayAdminResultsPanel(workout)}${renderCoachTodayTools(workout)}</details>` : ""}
       </div>
     </section>
   `;
@@ -4072,10 +4089,10 @@ function renderCoachHyroxTodayBlock(block, index = 0) {
       ${content ? `<pre>${escapeHtml(content)}</pre>` : `<p class="item-sub">Sem conteúdo público neste bloco.</p>`}
       ${
         coachNotes
-          ? `<div class="coach-hyrox-private-notes">
-              <strong>Coach Notes</strong>
+          ? `<details class="coach-hyrox-private-notes coach-notes-disclosure">
+              <summary>Coach Notes</summary>
               <pre>${escapeHtml(coachNotes)}</pre>
-            </div>`
+            </details>`
           : ""
       }
     </article>
@@ -5533,7 +5550,7 @@ function renderAdmin() {
   }
   const adminLabels = {
     programming: "Programação",
-    weekly: "Confirmar semana",
+    weekly: "Programação",
     results: "Resultados",
     ...(SHOW_STAFF_CLASS_TOOLS ? { classes: "Aulas" } : {}),
     ...(SHOW_CLASS_FEATURES ? { attendance: "Presenças" } : {}),
@@ -5557,6 +5574,7 @@ function renderAdmin() {
       <div class="panel-body">
         ${adminTab === "athletes" ? "" : `${renderDateTabs()}<div style="height:14px"></div>`}
         ${renderAdminTabs(adminTab)}
+        ${renderAdminProgrammingNavigation(adminTab)}
         <div style="height:14px"></div>
         <div class="admin-editor">
           ${
@@ -5609,10 +5627,11 @@ function renderAdmin() {
       </div>
     </section>
   `;
+  if (canAdmin()) populateStrengthMovementPickers(app.els.workspace);
 }
 
 function renderComplexBuilderTrigger(workout) {
-  const maxReps = isMaxRepsStrength(workout);
+  const maxReps = isMaxRepsStrength(workout) && !getSimpleStrengthPlan(workout);
   return `
     <div class="field complex-builder-field">
       <span>Sets e reps</span>
@@ -5628,7 +5647,7 @@ function renderComplexBuilderModal(workout) {
   if (isMaxRepsStrength(workout)) return renderMaxRepBuilderModal(workout);
   const rows = normalizeBuilderRows(app.state.complexBuilderRows);
   const safeRows = rows.length ? rows : parseComplexBuilderRowsFromWorkout(workout);
-  const intro = app.state.complexBuilderIntro || getComplexBuilderIntro(workout);
+  const intro = app.state.complexBuilderIntro ?? getComplexBuilderIntro(workout);
   return `
     <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Inserir sets e reps">
       <div class="modal-panel complex-builder-modal">
@@ -5677,10 +5696,7 @@ function renderMaxRepBuilderModal(workout) {
             <span>Título / instrução</span>
             <input id="maxRepBuilderIntro" value="${escapeAttr(config.intro)}" placeholder="Ex: Strict Pull-Up — Teste" />
           </label>
-          <label class="field weekly-strength-movement-field">
-            <span>Movimento</span>
-            <input id="maxRepBuilderMovement" list="strengthMovementOptions" value="${escapeAttr(config.movement)}" placeholder="Ex: Strict Pull-Up" autocomplete="off" />
-          </label>
+          ${renderStrengthMovementField("maxRepBuilderMovement", config.movement, { className: "weekly-strength-movement-field" })}
           <label class="field">
             <span>Tentativas</span>
             <input id="maxRepBuilderAttempts" type="number" min="1" max="10" step="1" inputmode="numeric" value="${escapeAttr(config.attempts)}" />
@@ -5761,10 +5777,7 @@ function renderComplexBuilderRow(row, index, totalRows) {
         <span>Reps</span>
         <input id="builderReps-${index}" value="${escapeAttr(reps)}" inputmode="decimal" placeholder="Ex: 2" />
       </label>
-      <label class="field">
-        <span>Movimento</span>
-        <input id="builderMovement-${index}" list="strengthMovementOptions" value="${escapeAttr(movement)}" placeholder="Ex: Power Clean + 1 Jerk" autocomplete="off" />
-      </label>
+      ${renderStrengthMovementField(`builderMovement-${index}`, movement)}
       <label class="field weekly-strength-percent-field">
         <span>%</span>
         <input id="builderPercent-${index}" value="${escapeAttr(row.percent)}" placeholder="Ex: 65-68%" />
@@ -5782,6 +5795,10 @@ function renderComplexBuilderRow(row, index, totalRows) {
 function openComplexBuilder() {
   if (!requireAdmin()) return;
   const workout = getWorkout(app.state.selectedDate) || getTodayWorkout();
+  if (!persistAdminProgrammingDraft()) return;
+  if (!isMaxRepsStrength(workout) || getSimpleStrengthPlan(workout)) {
+    return openWeeklyStrengthEditor(workout.date);
+  }
   syncWorkoutDraftFromAdminFields(workout);
   app.state.complexBuilderOpen = true;
   app.state.complexBuilderIntro = getComplexBuilderIntro(workout);
@@ -5802,7 +5819,7 @@ function closeComplexBuilder() {
 
 function addComplexBuilderRow() {
   if (!requireAdmin()) return;
-  app.state.complexBuilderIntro = valueOf("complexBuilderIntro") || app.state.complexBuilderIntro || "Do a set every 2 minutes.";
+  app.state.complexBuilderIntro = fieldValueOrExisting("complexBuilderIntro", app.state.complexBuilderIntro);
   const rows = readComplexBuilderRows({ keepEmpty: true });
   const movement =
     [...rows]
@@ -5822,7 +5839,7 @@ function removeComplexBuilderRow(index) {
   const rows = readComplexBuilderRows({ keepEmpty: true });
   if (rows.length <= 1) return;
   rows.splice(index, 1);
-  app.state.complexBuilderIntro = valueOf("complexBuilderIntro") || app.state.complexBuilderIntro || "Do a set every 2 minutes.";
+  app.state.complexBuilderIntro = fieldValueOrExisting("complexBuilderIntro", app.state.complexBuilderIntro);
   app.state.complexBuilderRows = rows;
   saveState();
   render();
@@ -5858,7 +5875,7 @@ function applyComplexBuilder() {
   }
   const rows = readComplexBuilderRows().filter((row) => row.work || row.percent);
   const safeRows = rows.length ? rows : [{ work: valueOf("workoutMovement") || workout.movement || "Complexo", percent: "" }];
-  const intro = valueOf("complexBuilderIntro") || "Do a set every 2 minutes.";
+  const intro = valueOf("complexBuilderIntro");
   workout.strengthScoreType = "load";
   workout.prType = inferStrengthPrType(workout.strengthScoreType);
   workout.blocks.strength = buildComplexStrengthText(intro, safeRows);
@@ -6143,6 +6160,7 @@ function getWorkoutProgrammingPayload(workout) {
     movementId: String(workout?.movementId || ""),
     strengthRepTarget: workout?.strengthRepTarget || "",
     strengthParts: normalizeStrengthParts(workout?.strengthParts),
+    strengthPlan: getSimpleStrengthPlan(workout),
     wodKind: normalizeWodKind(workout?.wodKind || (workout?.benchmarkId ? "benchmark" : "normal")),
     benchmarkId: String(workout?.benchmarkId || ""),
     benchmarkName: String(workout?.benchmarkName || ""),
@@ -6170,6 +6188,8 @@ function applyWorkoutProgrammingPayload(workout, payload, updatedAt) {
   workout.movementId = payload.movementId;
   workout.strengthRepTarget = payload.strengthRepTarget;
   workout.strengthParts = normalizeStrengthParts(payload.strengthParts);
+  if (payload.strengthPlan) workout.strengthPlan = payload.strengthPlan;
+  else delete workout.strengthPlan;
   workout.wodKind = normalizeWodKind(payload.wodKind);
   workout.benchmarkId = payload.benchmarkId;
   workout.benchmarkName = payload.benchmarkName;
@@ -6265,7 +6285,7 @@ function normalizeStrengthParts(parts) {
     }));
     return {
       id: String.fromCharCode(65 + index),
-      interval: String(part?.interval || "2:00").trim(),
+      interval: String(part?.interval || "").trim(),
       sets: rows.length,
       work: rows[0]?.work || "",
       percent: rows[0]?.percent || "",
@@ -6285,12 +6305,14 @@ function strengthPartsPrescription(parts) {
       : part.rows.map((row, index) => `Set ${index + 1}: ${renderRow(row)}`);
     if (part.notes) prescription[prescription.length - 1] += `; ${part.notes}`;
     prescription[prescription.length - 1] += ".";
-    return [`${part.id}) Every ${part.interval} × ${part.sets} sets`, ...prescription].join("\n");
+    const timing = part.interval ? `Every ${part.interval} × ` : "";
+    return [`${part.id}) ${timing}${part.sets} ${part.sets === 1 ? "set" : "sets"}`, ...prescription].join("\n");
   }).join("\n\n");
 }
 
 function splitWeeklyStrengthPartWork(work) {
   const raw = String(work || "").trim();
+  if (/^\d+(?:[.,]\d+)?(?:\s*[-–]\s*\d+)?$/.test(raw)) return { reps: raw, movement: "" };
   const match = raw.match(/^(\d+(?:[.,]\d+)?(?:\s*[-–]\s*\d+)?)\s+(.+)$/);
   return match ? { reps: match[1], movement: match[2] } : { reps: "", movement: raw };
 }
@@ -6308,12 +6330,13 @@ function readWeeklyStrengthParts() {
       const reps = repsField ? repsField.value.trim() : parsed.reps;
       const movement = movementField ? movementField.value.trim() : parsed.movement;
       return {
+        movement,
         work: [reps, movement].filter(Boolean).join(" ").trim(),
         percent: percentField ? percentField.value.trim() : row.percent || "",
       };
     });
     return {
-      interval: valueOf(`weeklyStrengthPartInterval-${index}`) || fallback.interval,
+      interval: fieldValueOrExisting(`weeklyStrengthPartInterval-${index}`, fallback.interval),
       sets: rows.length,
       work: rows[0]?.work || "",
       percent: rows[0]?.percent || "",
@@ -6329,8 +6352,12 @@ function toggleWeeklyStrengthMulti() {
     app.ui.weeklyStrengthParts = readWeeklyStrengthParts();
   } else {
     // If changing to multi-part mode, keep legacy prescription intact until saved.
-    app.ui.weeklyStrengthIntro = valueOf("weeklyStrengthIntro") || app.ui.weeklyStrengthIntro;
+    app.ui.weeklyStrengthIntro = fieldValueOrExisting("weeklyStrengthIntro", app.ui.weeklyStrengthIntro);
     app.ui.weeklyStrengthRows = readWeeklyStrengthRows({ keepEmpty: true });
+    if (!app.ui.weeklyStrengthParts?.length) {
+      if (app.ui.weeklyStrengthRows.length > 30) return toast("Cada parte pode ter até 30 sets.");
+      app.ui.weeklyStrengthParts = [{ interval: "", rows: app.ui.weeklyStrengthRows, notes: app.ui.weeklyStrengthIntro }];
+    }
   }
   app.ui.weeklyStrengthMultiMode = !app.ui.weeklyStrengthMultiMode;
   if (app.ui.weeklyStrengthMultiMode) app.ui.weeklyStrengthMode = "load";
@@ -6341,20 +6368,22 @@ function addWeeklyStrengthPart() {
   if (!requireAdmin()) return;
   const parts = readWeeklyStrengthParts();
   if (parts.length >= 8) return toast("Máximo de 8 partes de força.");
-  app.ui.weeklyStrengthParts = [...parts, { interval: "2:00", sets: 1, work: "", percent: "", rows: [{ work: "", percent: "" }], notes: "" }];
+  app.ui.weeklyStrengthParts = [...parts, { interval: "", sets: 1, rows: [{ work: "", percent: "" }], notes: "" }];
   render();
+  document.getElementById(`catalog-weeklyStrengthPartMovement-${parts.length}-0`)?.focus();
 }
 
-function addWeeklyStrengthPartSet(index) {
+function addWeeklyStrengthPartSet(index, newMovement = false) {
   if (!requireAdmin()) return;
   const parts = readWeeklyStrengthParts();
   if (!parts[index]) return;
   if (parts[index].rows.length >= 30) return toast("Máximo de 30 sets por parte.");
   const previous = parts[index].rows.at(-1) || { work: "", percent: "" };
-  parts[index].rows.push({ ...previous }); // copiar reps, movimento e percentagem
+  parts[index].rows.push(newMovement ? { work: "", percent: "" } : { ...previous });
   parts[index].sets = parts[index].rows.length;
   app.ui.weeklyStrengthParts = parts;
   render();
+  if (newMovement) document.getElementById(`catalog-weeklyStrengthPartMovement-${index}-${parts[index].rows.length - 1}`)?.focus();
 }
 
 function removeWeeklyStrengthPartSet(index, setIndex) {
@@ -6378,17 +6407,13 @@ function removeWeeklyStrengthPart(index) {
 
 function renderWeeklyStrengthParts() {
   const parts = app.ui.weeklyStrengthParts || [];
-  return `<div class="weekly-strength-parts" style="display:grid;gap:12px;margin:14px 0">
+  return `<div class="weekly-strength-parts">
     ${parts.map((part, index) => {
       const rows = Array.isArray(part.rows) && part.rows.length ? part.rows :
         Array.from({ length: Math.max(1, Math.min(30, Number(part.sets) || 1)) }, () => ({ work: part.work || "", percent: part.percent || "" }));
-      return `<section class="workout-block" style="padding:12px">
-        <div class="section-heading compact"><h3>Parte ${String.fromCharCode(65 + index)}</h3>
-          ${index ? `<button class="btn secondary" type="button" data-action="remove-weekly-strength-part" data-index="${index}">Remover parte</button>` : ""}
-        </div>
-        <div class="form-grid weekly-planner-config-grid">
-          <label class="field"><span>Every (mm:ss)</span><input id="weeklyStrengthPartInterval-${index}" value="${escapeAttr(part.interval)}" placeholder="2:00" /></label>
-          <div class="field"><span>Sets</span><strong style="padding:10px 0;display:block">${rows.length}</strong></div>
+      return `<section class="workout-block weekly-strength-part">
+        <div class="section-heading compact"><h3>Parte ${String.fromCharCode(65 + index)} <small>· ${rows.length} ${rows.length === 1 ? "set" : "sets"}</small></h3>
+          ${index ? `<button class="btn secondary" type="button" data-action="remove-weekly-strength-part" data-index="${index}" aria-label="Remover parte">Remover parte</button>` : ""}
         </div>
         <div class="builder-set-list">
           ${rows.map((row, setIndex) => {
@@ -6396,14 +6421,15 @@ function renderWeeklyStrengthParts() {
             return `<div class="builder-set-row weekly-strength-row">
               <span class="complex-set-number">${setIndex + 1}</span>
               <label class="field builder-reps-field"><span>Reps</span><input id="weeklyStrengthPartReps-${index}-${setIndex}" value="${escapeAttr(parsed.reps)}" placeholder="Ex: 3" /></label>
-              <label class="field"><span>Movimento</span><input id="weeklyStrengthPartMovement-${index}-${setIndex}" list="strengthMovementOptions" value="${escapeAttr(parsed.movement)}" placeholder="Escolher ou escrever movimento" autocomplete="off" /></label>
+              ${renderStrengthMovementField(`weeklyStrengthPartMovement-${index}-${setIndex}`, parsed.movement)}
               <label class="field"><span>%</span><input id="weeklyStrengthPartPercent-${index}-${setIndex}" value="${escapeAttr(row.percent)}" placeholder="Ex: 65%" /></label>
               <button class="btn secondary builder-remove" type="button" data-action="remove-weekly-strength-part-set" data-index="${index}" data-set-index="${setIndex}" ${rows.length <= 1 ? "disabled" : ""}>Remover</button>
             </div>`;
           }).join("")}
         </div>
-        <div class="action-row builder-actions" style="margin-top:8px">
-          <button class="btn secondary weekly-add-strength-row-button" type="button" data-action="add-weekly-strength-part-set" data-index="${index}" ${rows.length >= 30 ? "disabled" : ""}>+ Adicionar set</button>
+        <div class="action-row builder-actions">
+          <button class="btn secondary weekly-add-strength-row-button" type="button" data-action="add-weekly-strength-part-set" data-index="${index}" ${rows.length >= 30 ? "disabled" : ""}>+ Set</button>
+          <button class="btn secondary" type="button" data-action="add-weekly-part-movement" data-index="${index}" ${rows.length >= 30 ? "disabled" : ""}>+ Movimento</button>
         </div>
         ${part.notes ? `<p class="item-sub">${escapeHtml(part.notes)}</p>` : ""}
       </section>`;
@@ -6419,12 +6445,11 @@ function openWeeklyStrengthEditor(date) {
   app.ui.weeklyPlannerModal = { type: "strength", date: workout.date };
   app.ui.weeklyStrengthMode = getEffectiveStrengthScoreType(workout);
   app.ui.weeklyStrengthMainMovement = workout.movement || "";
-  app.ui.weeklyStrengthIntro = getComplexBuilderIntro(workout);
-  app.ui.weeklyStrengthRows = parseComplexBuilderRowsFromWorkout(workout);
-  app.ui.weeklyStrengthParts = Array.isArray(workout.strengthParts) && workout.strengthParts.length
-    ? normalizeStrengthParts(workout.strengthParts)
-    : [{ interval: "2:00", sets: 5, work: workout.movement || "", percent: "", notes: "" }];
-  app.ui.weeklyStrengthMultiMode = Boolean(workout.strengthParts?.length);
+  const parts = normalizeStrengthParts(workout.strengthParts);
+  app.ui.weeklyStrengthParts = parts;
+  app.ui.weeklyStrengthMultiMode = parts.length > 0;
+  app.ui.weeklyStrengthIntro = parts.length ? "" : getComplexBuilderIntro(workout);
+  app.ui.weeklyStrengthRows = parts.length ? parts.flatMap((part) => part.rows) : parseComplexBuilderRowsFromWorkout(workout);
   render();
 }
 
@@ -6441,13 +6466,13 @@ function readWeeklyStrengthRows(options = {}) {
   const count = Math.max(source.length, 1);
   const rows = Array.from({ length: count }, (_, index) => {
     const fallback = source[index] || {};
-    const reps = valueOf(`weeklyStrengthReps-${index}`) || fallback.reps || "";
-    const movement = valueOf(`weeklyStrengthMovementRow-${index}`) || fallback.movement || "";
+    const reps = fieldValueOrExisting(`weeklyStrengthReps-${index}`, fallback.reps);
+    const movement = fieldValueOrExisting(`weeklyStrengthMovementRow-${index}`, fallback.movement);
     return {
       reps,
       movement,
-      work: buildComplexWork(reps, movement) || fallback.work || "",
-      percent: normalizePercentValue(valueOf(`weeklyStrengthPercent-${index}`) || fallback.percent || ""),
+      work: buildComplexWork(reps, movement),
+      percent: normalizePercentValue(fieldValueOrExisting(`weeklyStrengthPercent-${index}`, fallback.percent)),
     };
   });
   return options.keepEmpty ? rows : rows.filter((row) => row.reps || row.movement || row.work || row.percent);
@@ -6455,7 +6480,6 @@ function readWeeklyStrengthRows(options = {}) {
 
 function syncWeeklyStrengthRowsFromMainMovement(nextMovement) {
   const movement = String(nextMovement || "").trim();
-  if (!movement) return;
   const previousMainMovement = app.ui.weeklyStrengthMainMovement || "";
   const rows = readWeeklyStrengthRows({ keepEmpty: true });
   const nextRows = rows.length ? rows : [{ reps: "", movement: "", work: "", percent: "" }];
@@ -6465,25 +6489,26 @@ function syncWeeklyStrengthRowsFromMainMovement(nextMovement) {
     row.movement = movement;
     row.work = buildComplexWork(row.reps, movement) || movement;
     const field = typeof document !== "undefined" ? document.getElementById(`weeklyStrengthMovementRow-${index}`) : null;
-    if (field) field.value = movement;
+    if (field) setStrengthMovementFieldValue(field, movement);
   });
   app.ui.weeklyStrengthRows = nextRows;
   app.ui.weeklyStrengthMainMovement = movement;
 }
 
-function addWeeklyStrengthRow() {
+function addWeeklyStrengthRow(newMovement = false) {
   if (!requireAdmin()) return;
   app.ui.weeklyStrengthMode = valueOf("weeklyStrengthScoreType") || app.ui.weeklyStrengthMode || getWeeklyStrengthModalMode();
   if (app.ui.weeklyStrengthMode === "quality") return;
-  app.ui.weeklyStrengthIntro = valueOf("weeklyStrengthIntro") || app.ui.weeklyStrengthIntro || "Do a set every 2 minutes.";
+  app.ui.weeklyStrengthIntro = fieldValueOrExisting("weeklyStrengthIntro", app.ui.weeklyStrengthIntro);
   const rows = readWeeklyStrengthRows({ keepEmpty: true });
   const movement =
     [...rows].reverse().map((row) => row.movement).find(Boolean) ||
     valueOf("weeklyStrengthMovement") ||
     "";
   const previous = rows.at(-1) || {};
-  app.ui.weeklyStrengthRows = [...rows, { reps: previous.reps || "", movement: previous.movement || movement, work: previous.work || movement, percent: previous.percent || "" }];
+  app.ui.weeklyStrengthRows = [...rows, newMovement ? { movement: "" } : { ...previous, movement: previous.movement || movement }];
   render();
+  if (newMovement) document.getElementById(`catalog-weeklyStrengthMovementRow-${rows.length}`)?.focus();
 }
 
 function removeWeeklyStrengthRow(index) {
@@ -6492,7 +6517,7 @@ function removeWeeklyStrengthRow(index) {
   const rows = readWeeklyStrengthRows({ keepEmpty: true });
   if (rows.length <= 1) return;
   rows.splice(index, 1);
-  app.ui.weeklyStrengthIntro = valueOf("weeklyStrengthIntro") || app.ui.weeklyStrengthIntro || "Do a set every 2 minutes.";
+  app.ui.weeklyStrengthIntro = fieldValueOrExisting("weeklyStrengthIntro", app.ui.weeklyStrengthIntro);
   app.ui.weeklyStrengthRows = rows;
   render();
 }
@@ -6510,18 +6535,26 @@ function applyWeeklyStrengthEditor(date) {
   if (app.ui.weeklyStrengthMultiMode) {
     if (strengthScoreType !== "load") return toast("As partes com registo de cargas devem usar o tipo de resultado Carga.");
     const rawParts = readWeeklyStrengthParts();
-    if (!rawParts.length || rawParts.some((part) => part.rows.some((row) => !row.work) || !/^\d{1,2}:\d{2}$/.test(String(part.interval || "")) || !(Number(part.sets) >= 1 && Number(part.sets) <= 30))) {
-      return toast("Preenche o movimento, intervalo mm:ss e sets de cada parte.");
+    if (!rawParts.length || rawParts.some((part) => part.rows.some((row) => !row.movement))) {
+      return toast("Indica o movimento de cada set.");
+    }
+    if (rawParts.some((part) => part.interval && !/^\d{1,2}:[0-5]\d$/.test(part.interval))) {
+      return toast("Usa mm:ss no intervalo ou deixa o campo vazio.");
     }
     const parts = normalizeStrengthParts(rawParts);
+    for (const name of new Set(rawParts.flatMap((part) => part.rows.map((row) => row.movement)))) {
+      ensureMovementCatalogEntry(name);
+    }
+    const mainMovement = findMovementInCatalog(rawParts[0].rows[0].movement);
     const previousBlocks = normalizeWorkoutBlocks(workout);
     workout.blocks = previousBlocks;
     workout.strengthParts = parts;
+    delete workout.strengthPlan;
     workout.blocks.strength = strengthPartsPrescription(parts);
     // Preserve Strength Descrição: it can contain an On Ramp and technical instructions
     // that are intentionally different from the per-set load-entry rows.
-    workout.movement = parts[0].work.replace(/^\d+\s+/, "");
-    workout.movementId = "";
+    workout.movement = mainMovement?.name || rawParts[0].rows[0].movement;
+    workout.movementId = mainMovement?.id || "";
     workout.strengthScoreType = "load";
     workout.prType = "load";
     workout.updatedAt = new Date().toISOString();
@@ -6532,8 +6565,9 @@ function applyWeeklyStrengthEditor(date) {
     render();
     return;
   }
-  delete workout.strengthParts;
   if (strengthScoreType === "quality") {
+    delete workout.strengthParts;
+    delete workout.strengthPlan;
     workout.strengthScoreType = "quality";
     workout.prType = "load";
     workout.blocks = normalizeWorkoutBlocks(workout);
@@ -6548,22 +6582,24 @@ function applyWeeklyStrengthEditor(date) {
     render();
     return;
   }
-  const rawMovementName = valueOf("weeklyStrengthMovement") || workout.movement || "";
+  const rows = readWeeklyStrengthRows();
+  const rawMovementName = fieldValueOrExisting("weeklyStrengthMovement", app.ui.weeklyStrengthMainMovement) || rows[0]?.movement || "";
+  if (!rows.length && rawMovementName) rows.push({ movement: rawMovementName });
+  if (!rows.length || rows.some((row) => !row.movement)) return toast("Indica o movimento de cada set.");
+  for (const name of new Set(rows.map((row) => row.movement))) ensureMovementCatalogEntry(name);
+  delete workout.strengthParts;
   const movementMigration = splitLegacyRepPrefixedMovement(rawMovementName);
   const movement = rawMovementName ? ensureMovementCatalogEntry(rawMovementName) : null;
   workout.strengthScoreType = strengthScoreType;
   workout.movement = movement?.name || movementMigration?.name || rawMovementName;
-  workout.movementId = movement?.id || workout.movementId || "";
+  workout.movementId = movement?.id || "";
   if (movementMigration) workout.strengthRepTarget = Number(workout.strengthRepTarget || movementMigration.reps);
-  const rows = readWeeklyStrengthRows();
-  const safeRows = rows.length ? rows : [{ reps: "", movement: workout.movement || "Movimento", work: workout.movement || "Movimento", percent: "" }];
   workout.prType = inferStrengthPrType(strengthScoreType);
-  const intro = valueOf("weeklyStrengthIntro") || app.ui.weeklyStrengthIntro || "Do a set every 2 minutes.";
+  const intro = fieldValueOrExisting("weeklyStrengthIntro", app.ui.weeklyStrengthIntro);
   workout.blocks = normalizeWorkoutBlocks(workout);
-  workout.blocks.strength =
-    strengthScoreType === "reps"
-      ? buildWeeklyMaxRepsStrengthText(intro, rawMovementName, safeRows)
-      : buildComplexStrengthText(intro, safeRows);
+  workout.strengthPlan = { intro, rows: rows.map(({ reps, movement, percent }) =>
+    strengthScoreType === "reps" ? { movement } : { reps, movement, percent }) };
+  workout.blocks.strength = simpleStrengthPrescription(workout, workout.strengthPlan);
   workout.strengthScoreType = getEffectiveStrengthScoreType(workout);
   workout.updatedAt = new Date().toISOString();
   if (!commitState("Sets e Reps guardados.")) return;
@@ -6589,6 +6625,15 @@ function buildWeeklyMaxRepsStrengthText(intro, fallbackMovement, rows = []) {
 
 function toggleWeeklyStrengthRepsMode(value) {
   app.ui.weeklyStrengthMode = value || app.ui.weeklyStrengthMode || "load";
+  if (app.ui.weeklyStrengthMultiMode && value !== "load") {
+    const parts = readWeeklyStrengthParts();
+    app.ui.weeklyStrengthRows = parts.flatMap(part => part.rows.map(row => ({
+      ...splitWeeklyStrengthPartWork(row.work), work: row.work, percent: row.percent,
+    })));
+    app.ui.weeklyStrengthMultiMode = false;
+    render();
+    return;
+  }
   const modal = document.querySelector?.(".weekly-strength-modal");
   if (!modal) return;
   modal.classList.toggle("weekly-strength-reps-mode", value === "reps");
@@ -6596,11 +6641,12 @@ function toggleWeeklyStrengthRepsMode(value) {
   modal.querySelectorAll("[id^='weeklyStrengthReps-'], [id^='weeklyStrengthPercent-']").forEach((field) => {
     field.disabled = value === "reps" || value === "quality";
   });
-  modal.querySelectorAll("#weeklyStrengthMovement, #weeklyStrengthIntro, [id^='weeklyStrengthMovementRow-']").forEach((field) => {
+  modal.querySelectorAll("#weeklyStrengthMovement, #weeklyStrengthIntro, [id^='weeklyStrengthMovementRow-'], select[data-movement-field]").forEach((field) => {
     field.disabled = value === "quality";
   });
   const saveButton = modal.querySelector("[data-action='apply-weekly-strength-editor']");
   if (saveButton) saveButton.textContent = value === "quality" ? "Guardar Qualidade" : "Guardar Sets e Reps";
+  modal.querySelector("[data-action='add-weekly-strength-row']")?.classList.toggle("hidden", value === "reps");
 }
 
 function renderWeeklyStrengthRow(row, index, totalRows) {
@@ -6617,11 +6663,8 @@ function renderWeeklyStrengthRow(row, index, totalRows) {
         <span>Reps</span>
         <input id="weeklyStrengthReps-${index}" value="${escapeAttr(reps)}" inputmode="decimal" placeholder="Ex: 2" ${isRepsMode || isQualityMode ? "disabled" : ""} />
       </label>
-      <label class="field">
-        <span>Movimento</span>
-        <input id="weeklyStrengthMovementRow-${index}" list="strengthMovementOptions" value="${escapeAttr(movement)}" placeholder="Ex: Squat Clean" autocomplete="off" ${isQualityMode ? "disabled" : ""} />
-      </label>
-      <label class="field">
+      ${renderStrengthMovementField(`weeklyStrengthMovementRow-${index}`, movement, { disabled: isQualityMode })}
+      <label class="field weekly-strength-percent-field">
         <span>%</span>
         <input id="weeklyStrengthPercent-${index}" value="${escapeAttr(row.percent)}" placeholder="Ex: 65%" ${isRepsMode || isQualityMode ? "disabled" : ""} />
       </label>
@@ -6649,7 +6692,6 @@ function renderWeeklyPlannerModal() {
 function renderWeeklyStrengthModal(workout) {
   const rows = normalizeBuilderRows(app.ui.weeklyStrengthRows);
   const safeRows = rows.length ? rows : parseComplexBuilderRowsFromWorkout(workout);
-  const intro = app.ui.weeklyStrengthIntro || getComplexBuilderIntro(workout);
   const strengthMode = app.ui.weeklyStrengthMultiMode ? "load" : getWeeklyStrengthModalMode();
   const repsModeClass = strengthMode === "reps" ? "weekly-strength-reps-mode" : "";
   const qualityModeClass = strengthMode === "quality" ? "weekly-strength-quality-mode" : "";
@@ -6658,37 +6700,30 @@ function renderWeeklyStrengthModal(workout) {
     <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Editar Sets e Reps semanal">
       <div class="modal-panel complex-builder-modal weekly-planner-modal weekly-strength-modal ${repsModeClass} ${qualityModeClass}">
         <div class="modal-header">
-          <div>
-            <span class="panel-kicker">Confirmar semana · ${escapeHtml(formatDateLong(workout.date))}</span>
+          <div class="weekly-strength-heading">
             <h2>Sets e Reps</h2>
+            <span class="weekly-strength-date">${escapeHtml(formatDateShort(workout.date))}</span>
+            <select id="weeklyStrengthScoreType" aria-label="Tipo de resultado">
+              ${getStrengthScoreTypeOptions(workout).map(([key, label]) => `<option value="${key}" ${strengthMode === key ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}
+            </select>
+
           </div>
           <button class="icon-button" data-action="close-weekly-planner-modal" type="button" aria-label="Fechar">×</button>
         </div>
-        <div class="form-grid weekly-planner-config-grid">
-            <label class="field">
-              <span>Tipo de resultado</span>
-              <select id="weeklyStrengthScoreType">
-              ${getStrengthScoreTypeOptions(workout).map(([key, label]) => `<option value="${key}" ${strengthMode === key ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}
-              </select>
-            </label>
-          ${multi ? "" : `<label class="field weekly-strength-movement-field">
-            <span>Movimento</span>
-            <input id="weeklyStrengthMovement" list="strengthMovementOptions" value="${escapeAttr(workout.movement || "")}" placeholder="Escolher ou escrever movimento" autocomplete="off" />
-          </label>`}
+        <div class="weekly-strength-toolbar">
+          <button class="btn secondary" data-action="toggle-weekly-strength-multi" type="button">${multi ? "Editor simples" : "Partes A / B / C"}</button>
         </div>
-        <div class="action-row" style="margin:12px 0">
-          <button class="btn secondary" data-action="toggle-weekly-strength-multi" type="button">${multi ? "Usar editor simples" : "Usar partes A / B / C"}</button>
-        </div>
+        ${multi ? "" : `<div class="form-grid weekly-planner-config-grid">
+          ${renderStrengthMovementField("weeklyStrengthMovement", app.ui.weeklyStrengthMainMovement, {
+            label: "Movimento principal", className: "weekly-strength-movement-field", disabled: strengthMode === "quality",
+          })}</div>`}
         ${multi ? renderWeeklyStrengthParts() : `
-        <label class="field weekly-strength-intro-field">
-          <span>Instrução</span>
-          <input id="weeklyStrengthIntro" value="${escapeAttr(intro)}" placeholder="Ex: Do a set every 2 minutes." />
-        </label>
         <div class="builder-set-list">
           ${safeRows.map((row, index) => renderWeeklyStrengthRow(row, index, safeRows.length)).join("")}
         </div>
         <div class="action-row builder-actions">
-          <button class="btn secondary weekly-add-strength-row-button" data-action="add-weekly-strength-row" type="button">${strengthMode === "reps" ? "Adicionar movimento" : "Adicionar set"}</button>
+          <button class="btn secondary weekly-add-strength-row-button ${strengthMode === "reps" ? "hidden" : ""}" data-action="add-weekly-strength-row" type="button">Adicionar set</button>
+          <button class="btn secondary weekly-add-strength-row-button" data-action="add-weekly-strength-movement" type="button">Adicionar movimento</button>
         </div>
         `}
         <div class="action-row builder-actions">
@@ -6707,7 +6742,7 @@ function renderWeeklyWodModal(workout) {
       <div class="modal-panel complex-builder-modal weekly-planner-modal">
         <div class="modal-header">
           <div>
-            <span class="panel-kicker">Confirmar semana · ${escapeHtml(formatDateLong(workout.date))}</span>
+            <span class="panel-kicker">Programação · ${escapeHtml(formatDateLong(workout.date))}</span>
             <h2>WOD</h2>
           </div>
           <button class="icon-button" data-action="close-weekly-planner-modal" type="button" aria-label="Fechar">×</button>
@@ -6858,23 +6893,23 @@ function addWeeklyWodBenchmark(date) {
 
 function syncWorkoutDraftFromAdminFields(workout) {
   if (!workout) return;
-  workout.title = valueOf("workoutTitle") || workout.title;
+  workout.title = fieldValueOrExisting("workoutTitle", workout.title);
   workout.strengthScoreType = valueOf("workoutStrengthScoreType") || workout.strengthScoreType || "load";
   workout.scoreType = valueOf("workoutScoreType") || workout.scoreType;
   workout.teamMode = normalizeWorkoutTeamMode(valueOf("workoutTeamMode") || workout.teamMode);
   syncBenchmarkDraftFromAdminFields(workout);
-  const rawMovementName = valueOf("workoutMovement") || workout.movement || "";
+  const rawMovementName = fieldValueOrExisting("workoutMovement", workout.movement || "");
   const movementMigration = splitLegacyRepPrefixedMovement(rawMovementName);
   const movement = rawMovementName ? ensureMovementCatalogEntry(rawMovementName) : null;
   workout.movement = movement?.name || movementMigration?.name || rawMovementName;
-  workout.movementId = movement?.id || workout.movementId || "";
+  workout.movementId = movement?.id || "";
   if (movementMigration) workout.strengthRepTarget = Number(workout.strengthRepTarget || movementMigration.reps);
   workout.prType = inferStrengthPrType(workout.strengthScoreType);
   workout.unlockTime = valueOf("workoutUnlock") || workout.unlockTime || "20:00";
   workout.blocks = {
     warmup: fieldValueOrExisting("workoutWarmup", workout.blocks?.warmup || ""),
     warmupNotes: fieldValueOrExisting("workoutWarmupNotes", workout.blocks?.warmupNotes || ""),
-    strength: fieldValueOrExisting("workoutStrength", workout.blocks?.strength || ""),
+    strength: readDailyStrengthText(workout),
     strengthPublicNotes: fieldValueOrExisting("workoutStrengthPublicNotes", workout.blocks?.strengthPublicNotes || ""),
     strengthNotes: fieldValueOrExisting("workoutStrengthNotes", workout.blocks?.strengthNotes || ""),
     metcon: fieldValueOrExisting("workoutMetcon", workout.blocks?.metcon || ""),
@@ -6929,24 +6964,61 @@ function normalizeBuilderRows(rows) {
   });
 }
 
+function simpleStrengthPrescription(workout, plan) {
+  return getEffectiveStrengthScoreType(workout) === "reps"
+    ? buildWeeklyMaxRepsStrengthText(plan.intro, workout.movement, plan.rows)
+    : buildComplexStrengthText(plan.intro, plan.rows);
+}
+
+function getSimpleStrengthPlan(workout) {
+  const plan = workout?.strengthPlan;
+  // Older clients can change the text while leaving these rows untouched.
+  if (!Array.isArray(plan?.rows) || !plan.rows.length) return null;
+  return simpleStrengthPrescription(workout, plan) === workout.blocks?.strength ? plan : null;
+}
+
+function getPlannedStrengthRows(workout) {
+  const plan = getSimpleStrengthPlan(workout);
+  return plan ? normalizeBuilderRows(plan.rows) : parseComplexRowsFromText(workout?.blocks?.strength, workout?.movement);
+}
+
+function readLegacyStrengthEditor(workout) {
+  const text = String(workout?.blocks?.strength || "");
+  const weeklyMaxReps = /^Score: total de reps$/im.test(text);
+  const instructions = [];
+  const rows = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || (weeklyMaxReps && /^Score: total de reps$/i.test(line))) continue;
+    const maxReps = weeklyMaxReps && line.match(/^Máximo de reps (.+)$/i);
+    if (maxReps) {
+      rows.push({ movement: maxReps[1] });
+      continue;
+    }
+    if (/^\d+\s*(?:min\b|minutos?\b|segundos?\b|minutes?\b|seconds?\b|tentativas?\b)/i.test(line)) {
+      instructions.push(line);
+      continue;
+    }
+    const percentageRows = parseComplexRowsFromText(line, workout?.movement);
+    if (percentageRows.length) rows.push(...percentageRows);
+    else if (!weeklyMaxReps && (line === workout?.movement || findMovementInCatalog(line) ||
+      /^\d+(?:[.,]\d+)?\s+\S/.test(line) || /^Do a set every 2 minutes\.$/i.test(instructions[0]))) {
+      rows.push(...expandComplexWorkRows(line, workout?.movement));
+    } else instructions.push(line);
+  }
+  return { intro: instructions.join("\n"), rows };
+}
+
 function getComplexBuilderIntro(workout) {
-  const lines = String(workout?.blocks?.strength || "")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  return lines.find((line) => !line.includes("@")) || "Do a set every 2 minutes.";
+  return getSimpleStrengthPlan(workout)?.intro ?? readLegacyStrengthEditor(workout).intro;
 }
 
 function parseComplexBuilderRowsFromWorkout(workout) {
-  const intro = getComplexBuilderIntro(workout);
-  const rows = parseComplexRowsFromText(workout?.blocks?.strength || "", workout?.movement || "").map((row) => ({
-    reps: row.reps,
-    movement: row.movement,
-    work: row.work,
-    percent: row.percent,
-  }));
+  const plan = getSimpleStrengthPlan(workout);
+  if (plan) return normalizeBuilderRows(plan.rows);
+  const { intro, rows } = readLegacyStrengthEditor(workout);
   if (rows.length) return compactBuilderRowsForEditing(rows, intro);
-  const movement = workout?.movement || "Power Clean + 1 Jerk";
+  const movement = workout?.movement || "";
   const reps = workout?.strengthRepTarget ? String(workout.strengthRepTarget) : "";
   return [{ reps, movement, work: buildComplexWork(reps, movement) || movement, percent: "" }];
 }
@@ -7101,24 +7173,42 @@ function renderWeeklyProgrammingConfirm(anchorDate) {
     <section class="result-section weekly-programming-tester weekly-confirm-view weekly-confirm-${escapeAttr(mode)} ${adminEditable ? "weekly-confirm-editable" : ""}">
       <div class="section-heading weekly-programming-heading">
         <div>
-          <h3>Confirmar semana</h3>
-          <p class="item-sub weekly-confirm-copy">${adminEditable ? "Admin pode escrever diretamente nos blocos de texto; Sets e Reps e WOD abrem edição estruturada." : "Vista estilo PDF, de 2ª a sábado, para confirmar se a semana está certa."}</p>
-          <p class="item-sub">Vista estilo PDF, só 2ª a 6ª. Serve para confirmar se a semana está certa; para editar, usa o separador Programação.</p>
+          <h3>Programação</h3>
+          <p class="item-sub weekly-confirm-copy">${adminEditable ? "Podes editar aqui os mesmos treinos que aparecem em Programação." : "Consulta os treinos de segunda-feira a sábado."}</p>
         </div>
         <span class="chip blue">${escapeHtml(formatDateShort(weekStart))} - ${escapeHtml(formatDateShort(weekEnd))}</span>
       </div>
       ${renderWeeklyConfirmModeSwitch(mode)}
       ${missingDays ? `<div class="empty-state"><h3>Semana incompleta</h3><p>Cria primeiro esta semana nos botões de semana. Faltam ${missingDays} dia(s).</p></div>` : ""}
-      ${mode === "cross" ? renderWeeklyCrossColumns(days, adminEditable) : renderWeeklyMatrixGrid(rows, days, adminEditable, mode)}
+      ${adminEditable ? renderWeeklyViewSwitch() : ""}
+      ${adminEditable && app.ui.weeklyOverview ? renderWeeklyOverview(days, mode) :
+        mode === "cross" ? renderWeeklyCrossColumns(days, adminEditable) : renderWeeklyMatrixGrid(rows, days, adminEditable, mode)}
       <div class="weekly-programming-help">
-        <span class="weekly-confirm-help-copy">${adminEditable ? "Alterações nos textareas gravam ao sair do campo." : "Esta vista é só para confirmar a semana."}</span>
-        <strong>Notas rápidas:</strong>
-        <span>Esta vista é só para confirmar a semana.</span>
-        <span>Sets e Reps é o bloco que pode entrar no registo.</span>
-        <span>Coach notes são só para Coach/Admin.</span>
+        ${adminEditable ? '<span class="weekly-confirm-help-copy">O texto fica guardado quando sais da célula. Em Sets e Reps e WOD, usa o botão Guardar.</span>' : ""}
       </div>
     </section>
   `;
+}
+
+function renderWeeklyViewSwitch() {
+  return `<div class="weekly-view-switch" aria-label="Vista semanal">
+    <button class="btn ${app.ui.weeklyOverview ? "secondary" : ""}" data-action="set-weekly-overview" data-overview="false" type="button">Grelha semanal</button>
+    <button class="btn ${app.ui.weeklyOverview ? "" : "secondary"}" data-action="set-weekly-overview" data-overview="true" type="button">Vista geral</button>
+  </div>`;
+}
+
+function renderWeeklyOverview(days, mode) {
+  return `<div class="weekly-overview-grid">${days.map(day => {
+    const workout = day.workout;
+    const blocks = normalizeWorkoutBlocks(workout || {});
+    const hyrox = mode === "hyrox" ? getHyroxWorkoutForDate(day.date) : null;
+    const title = hyrox?.title || workout?.title || "Sem título";
+    const filled = [blocks.warmup, blocks.strength || blocks.strengthPublicNotes, blocks.metcon].filter(Boolean).length;
+    const status = !workout ? "Sem treino" : mode === "hyrox" ? "HYROX" : `${filled} de 3 blocos preenchidos`;
+    return `<article class="weekly-overview-card"><span>${escapeHtml(day.label)} · ${escapeHtml(formatDateShort(day.date))}</span>
+      <h3>${escapeHtml(title)}</h3><p>${escapeHtml(status)}</p>
+      <button class="btn secondary" data-action="open-weekly-day" data-date="${escapeAttr(day.date)}" type="button" ${workout ? "" : "disabled"}>Editar dia</button></article>`;
+  }).join("")}</div>`;
 }
 
 function renderWeeklyConfirmRow(row, days) {
@@ -7138,6 +7228,22 @@ function renderWeeklyConfirmRow(row, days) {
 }
 
 function renderWeeklyMatrixGrid(rows, days, adminEditable, mode) {
+  if (mode === "hyrox") {
+    return `<div class="weekly-programming-scroll weekly-cross-scroll" role="region" aria-label="Grelha semanal HYROX">
+      <div class="weekly-cross-columns">${days.map(day => `<section class="weekly-cross-day-column">
+        ${renderWeeklyDayHeader(day, adminEditable, mode)}
+        <div class="weekly-cross-day-stack">${rows.map(row => `<div class="weekly-cross-day-row">
+          ${renderWeeklyCollapsibleCell(row, day, renderWeeklyConfirmCell(row, day), mode)}
+        </div>`).join("")}</div>
+      </section>`).join("")}</div></div>`;
+  }
+  if (mode === "hyrox") {
+    return `<div class="weekly-programming-scroll weekly-cross-scroll" role="region" aria-label="Grelha semanal HYROX">
+      <div class="weekly-cross-columns">${days.map(day => `<section class="weekly-cross-day-column">
+        ${renderWeeklyDayHeader(day, adminEditable, mode)}
+        <div class="weekly-cross-day-stack">${rows.map(row => renderWeeklyCollapsibleCell(row, day, renderWeeklyConfirmCell(row, day), mode)).join("")}</div>
+      </section>`).join("")}</div></div>`;
+  }
   return `
     <div class="weekly-programming-scroll" role="region" aria-label="Grelha semanal de programação">
       <div class="weekly-programming-grid" style="--weekly-row-count:${rows.length}">
@@ -7180,13 +7286,21 @@ function renderWeeklyCrossDayRow(row, day) {
         ? `draggable="true" data-weekly-block-group="${escapeAttr(row.group)}" data-weekly-block-date="${escapeAttr(day.date)}" title="Arrastar grupo Strength/WOD deste dia"`
         : ""
     }>
-      <div class="weekly-cross-row-label weekly-row-label-${escapeAttr(row.key)}">
-        <span>${escapeHtml(row.label)}</span>
-        ${draggableGroup ? `<em>Arrastar</em>` : ""}
-      </div>
-      ${renderWeeklyConfirmCell(row, day)}
+      ${renderWeeklyCollapsibleCell(row, day, renderWeeklyConfirmCell(row, day), "cross", draggableGroup)}
     </div>
   `;
+}
+
+function renderWeeklyCollapsibleCell(row, day, content, mode, draggable = false) {
+  const key = `${mode}:${day.date}:${row.key}`;
+  const collapsed = app.ui.collapsedWeeklyCells?.has(key);
+  return `<details class="weekly-collapsible-cell" data-weekly-cell="${escapeAttr(key)}" ${collapsed ? "" : "open"}>
+    <summary class="weekly-cross-row-label weekly-row-label-${escapeAttr(row.key)}">
+      <span>${escapeHtml(row.label)}</span>
+      ${draggable ? "<em>Arrastar</em>" : ""}
+    </summary>
+    ${content}
+  </details>`;
 }
 
 function renderWeeklyDayHeader(day, adminEditable, mode = "cross") {
@@ -7274,10 +7388,17 @@ function formatWeeklyHyroxBlock(block) {
   ].filter(Boolean).join("\n");
 }
 
+function renderAdminProgrammingNavigation(activeTab) {
+  if (!canAdmin() || !["weekly", "programming"].includes(activeTab)) return "";
+  return `<div class="admin-programming-navigation" aria-label="Vistas da programação">
+    <button class="btn ${activeTab === "weekly" ? "" : "secondary"}" data-action="select-admin-tab" data-tab="weekly" type="button" aria-pressed="${activeTab === "weekly"}">Programação</button>
+    <button class="btn ${activeTab === "programming" ? "" : "secondary"}" data-action="select-admin-tab" data-tab="programming" type="button" aria-pressed="${activeTab === "programming"}">Programação · Dia a Dia</button>
+  </div>`;
+}
+
 function renderAdminTabs(activeTab) {
   const tabs = [
-    { id: "programming", label: "Programação" },
-    { id: "weekly", label: "Confirmar semana" },
+    { id: "weekly", label: "Programação" },
     { id: "results", label: "Resultados" },
     ...(SHOW_STAFF_CLASS_TOOLS ? [{ id: "classes", label: "Aulas" }] : []),
     ...(SHOW_CLASS_FEATURES ? [{ id: "attendance", label: "Presenças" }] : []),
@@ -7288,7 +7409,7 @@ function renderAdminTabs(activeTab) {
       ${tabs
         .map(
           (tab) => `
-            <button class="tab ${activeTab === tab.id ? "active" : ""}" data-action="select-admin-tab" data-tab="${tab.id}" type="button">
+            <button class="tab ${(activeTab === tab.id || (activeTab === "programming" && tab.id === "weekly")) ? "active" : ""}" data-action="select-admin-tab" data-tab="${tab.id}" type="button">
               ${escapeHtml(tab.label)}
             </button>
           `
@@ -7858,13 +7979,13 @@ function renderAdminCrossProgramming(workout) {
                       .join("")}
                   </select>
                 </label>
-                ${renderStrengthMovementPicker(workout)}
+                ${renderStrengthMovementField("workoutMovement", workout.movement, { className: "strength-movement-field" })}
                 ${renderComplexBuilderTrigger(workout)}
               </div>
               <div class="admin-strength-text-grid">
                 <label class="field wide admin-workout-main-field">
                   <span>Sets e Reps</span>
-                  <textarea id="workoutStrength" placeholder="Ex: 1 reps Squat Clean @65%">${escapeHtml(compactStrengthPrescriptionText(workout.blocks.strength, workout.movement))}</textarea>
+                  <textarea id="workoutStrength" placeholder="Ex: 1 reps Squat Clean @65%">${escapeHtml(getEditableStrengthText(workout))}</textarea>
                 </label>
                 <label class="field wide admin-workout-extra-field">
                   <span>Strength Descrição</span>
@@ -8166,10 +8287,6 @@ function getHyroxWorkoutForDate(date) {
   const hyroxWorkout = existing || createDefaultHyroxWorkout(targetDate);
   hyroxWorkout.blocks = normalizeHyroxBlocks(hyroxWorkout.blocks);
   return hyroxWorkout;
-}
-
-function hyroxWorkoutSyncKey(record = {}) {
-  return String(record.id || record.date || "").trim();
 }
 
 function readHyroxWorkoutFromForm() {
@@ -8596,37 +8713,63 @@ function renderBenchmarkHistoryCard(workout, user) {
   `;
 }
 
-function renderMovementDatalist() {
-  const movements = normalizeMovementCatalog(app.state?.movements || [], app.state?.workouts || [], app.state?.prs || [], app.state?.results || []);
+function renderStrengthMovementField(id, value, { label = "Movimento", className = "", disabled = false } = {}) {
+  const daily = id === "workoutMovement";
   return `
-    <datalist id="strengthMovementOptions">
-      ${movements
-        .filter((movement) => movement.active !== false)
-        .map((movement) => `<option value="${escapeAttr(movement.name)}">${escapeHtml(movement.category || "Outro")}</option>`)
-        .join("")}
-    </datalist>
+    <div class="field ${className}">
+      <label for="catalog-${id}"><span>${label}</span></label>
+      <select id="catalog-${id}" data-movement-field="${id}" aria-controls="${id}" ${disabled ? "disabled" : ""}>
+        <option value="">Escolher movimento</option>
+        <option value="" data-new-movement>Novo movimento…</option>
+      </select>
+      <div class="hidden${daily ? " strength-movement-picker" : ""}">
+        <input id="${id}" value="${escapeAttr(value || "")}" aria-label="Nome do novo movimento" placeholder="Nome do novo movimento" autocomplete="off" ${disabled ? "disabled" : ""} />
+        ${daily ? '<button class="btn secondary" data-action="add-strength-movement" type="button">Guardar novo</button>' : ""}
+      </div>
+    </div>
   `;
 }
 
-function renderStrengthMovementPicker(workout) {
-  return `
-    <div class="field strength-movement-field">
-      <span>Movimento</span>
-      <div class="strength-movement-picker">
-        <input id="workoutMovement" list="strengthMovementOptions" value="${escapeAttr(workout.movement || "")}" placeholder="Escolher ou escrever novo movimento" autocomplete="off" />
-        <button class="btn secondary" data-action="add-strength-movement" type="button">Guardar novo</button>
-      </div>
-      <small class="field-help">Escolhe da biblioteca ou escreve um movimento que ainda nunca foi usado.</small>
-      ${renderMovementDatalist()}
-    </div>
-  `;
+function populateStrengthMovementPickers(root) {
+  const pickers = root.querySelectorAll("select[data-movement-field]");
+  if (!pickers.length) return;
+  const movements = normalizeMovementCatalog(app.state.movements, app.state.workouts, app.state.prs, app.state.results);
+  const options = document.createDocumentFragment();
+  for (const movement of movements.filter(item => item.active !== false).sort((a, b) => a.name.localeCompare(b.name, "pt"))) {
+    options.append(new Option(movement.name, movement.name));
+  }
+  for (const select of pickers) {
+    const field = document.getElementById(select.dataset.movementField);
+    select.append(options.cloneNode(true));
+    const current = findMovementInCatalog(field.value, movements);
+    if (current?.active === false) select.add(new Option(current.name, current.name));
+    setStrengthMovementFieldValue(field, current?.name || field.value);
+  }
+}
+
+function setStrengthMovementFieldValue(field, value) {
+  field.value = value;
+  const select = document.getElementById(`catalog-${field.id}`);
+  select.value = value;
+  const isNew = select.selectedIndex < 0;
+  if (isNew) select.querySelector("[data-new-movement]").selected = true;
+  field.parentElement.classList.toggle("hidden", !isNew);
+}
+
+function applyStrengthMovementChoice(select) {
+  const field = document.getElementById(select.dataset.movementField);
+  const isNew = select.selectedOptions[0].hasAttribute("data-new-movement");
+  field.value = select.value;
+  field.parentElement.classList.toggle("hidden", !isNew);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  if (isNew) field.focus();
 }
 
 function addStrengthMovement() {
   if (!requireAdmin()) return;
   const workout = getWorkout(app.state.selectedDate) || getTodayWorkout();
   if (!workout) return;
-  const rawName = valueOf("workoutMovement") || workout.movement;
+  const rawName = valueOf("workoutMovement");
   if (!rawName) {
     toast("Escreve o nome do movimento primeiro.");
     return;
@@ -9049,9 +9192,20 @@ function addWeek(offset) {
     restoreDeletedWeek(targetStartIso);
     app.state.workouts.push(...createBlankWeekWorkouts(targetStart));
   }
-  const newWorkouts = getWeekWorkouts(targetStartIso);
-  const sourceStart = addDays(targetStart, offset > 0 ? -7 : 7);
-  const newClasses = createClassesForNewWeek(newWorkouts, sourceStart);
+  const sourceStartIso = isoDate(currentStart);
+  // Recreating a week restores the slots explicitly copied from the selected week.
+  // Existing weeks retain their individual class deletions.
+  if (!weekAlreadyExists) {
+    for (let dayIndex = 0; dayIndex < 7; dayIndex += 1) {
+      const sourceDate = isoDate(addDays(currentStart, dayIndex));
+      const targetDate = isoDate(addDays(targetStart, dayIndex));
+      getClassesForDate(sourceDate).forEach((entry) => clearDeletedClassMarker(targetDate, entry.time));
+    }
+  }
+  const slots = getClassSlotsToCopyForWeek(targetStartIso, sourceStartIso);
+  const newClasses = slots.map((slot) =>
+    createClassEntry(slot.date, slot.time, slot.duration, { recurring: true, classType: slot.classType })
+  );
   app.state.classes.push(...newClasses);
   app.state.selectedDate = targetStartIso;
   if (!saveState()) return;
@@ -9073,6 +9227,7 @@ function isWeekProgrammingPlaceholder(weekStartIso) {
     if (!defaults) return false;
     const blocks = normalizeWorkoutBlocks(w);
     return !w.strengthParts?.length && !w.benchmarkId && !w.isBenchmark && !w.forceUnlocked &&
+      (!w.movement || w.movement === "Movimento principal") &&
       (!w.title || w.title === defaults.title) &&
       Object.keys(defaults.blocks).every((key) =>
         String(blocks[key] || "") === String(defaults.blocks[key] || ""));
@@ -9313,15 +9468,15 @@ function createBlankWeekWorkouts(weekStartDate) {
       strengthScoreType: "load",
       prType: "load",
       scoreType: "time",
-      movement: "Movimento principal",
+      movement: "",
       blocks: {
-        warmup: "Adicionar warm-up",
+        warmup: "",
         warmupNotes: "",
-        strength: "Adicionar força / skill",
+        strength: "",
         strengthPublicNotes: "",
         strengthNotes: "",
-        metcon: "Adicionar metcon",
-        notes: "Adicionar notas e opções scaled.",
+        metcon: "",
+        notes: "",
       },
     };
   });
@@ -9510,7 +9665,7 @@ function saveWorkout() {
   workout.blocks = {
     warmup: valueOf("workoutWarmup"),
     warmupNotes: valueOf("workoutWarmupNotes"),
-    strength: valueOf("workoutStrength"),
+    strength: readDailyStrengthText(workout),
     strengthPublicNotes: valueOf("workoutStrengthPublicNotes"),
     strengthNotes: valueOf("workoutStrengthNotes"),
     metcon: valueOf("workoutMetcon"),
@@ -11219,6 +11374,7 @@ function setWorkoutUnlock(value, workoutId = "") {
   if (!requireManage()) return;
   const workout = app.state.workouts.find((item) => item.id === workoutId) || getWorkout(app.state.selectedDate) || getTodayWorkout();
   workout.forceUnlocked = value;
+  workout.updatedAt = new Date().toISOString();
   app.state.selectedDate = workout.date;
   if (!commitState(value ? "Treino desbloqueado para atletas." : "Treino voltou a ficar bloqueado.")) return;
   render();
@@ -11298,6 +11454,7 @@ function unlockWorkoutWithCodeFromState(date, code) {
     const previousState = cloneStateForRollback();
     masterPin.used = true;
     masterPin.usedAt = new Date().toISOString();
+    masterPin.updatedAt = masterPin.usedAt;
     masterPin.usedBy = user.id;
     if (!unlockWorkoutForUser(masterWorkout, user, { method: "master-pin", masterPinId: masterPin.id })) {
       restoreStateAfterFailedAccountSave(previousState);

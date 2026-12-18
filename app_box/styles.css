@@ -2974,6 +2974,23 @@ body.athlete-board-view .app-shell {
   border: 1px solid var(--line);
   border-radius: 12px;
   background: #fff;
+  color: #17212b;
+}
+
+.admin-strength-editor-card .field input,
+.admin-strength-editor-card .field textarea {
+  background: #fff;
+  color: #17212b;
+  border: 1px solid #aebac5;
+}
+
+.admin-strength-editor-card .field input::placeholder,
+.admin-strength-editor-card .field textarea::placeholder {
+  color: #526170;
+}
+
+.admin-strength-editor-card .admin-result-editor-title strong {
+  color: #334455;
 }
 
 .admin-strength-simple-grid {

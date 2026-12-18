@@ -47,7 +47,8 @@
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
-    return code === "42P01" || code === "PGRST205" || text.indexOf("does not exist") >= 0 || text.indexOf("schema cache") >= 0;
+    return code === "42P01" || code === "PGRST205" ||
+      (!code && (/relation .+ does not exist/.test(text) || /could not find the table .+ in the schema cache/.test(text)));
   }
 
   function withTimeout(promise, ms, timeoutLabel) {
@@ -84,22 +85,30 @@
     });
   }
 
-  function assemblePayloadFromRemoteSections(rows, currentVersion) {
-    if (!Array.isArray(rows) || !rows.length) return null;
-    var payload = { version: currentVersion || 22 };
-    ARRAY_SECTIONS.forEach(function (section) { payload[section] = []; });
+  function assemblePayloadFromRemoteSections(rows) {
+    if (!Array.isArray(rows)) throw new Error("remote-sections-invalid");
+    if (!rows.length) return null;
+    var payload = {};
+    var seen = new Set();
     rows.forEach(function (row) {
       var section = String((row && row.section) || "").trim();
-      if (!section) return;
+      if (SECTION_KEYS.indexOf(section) < 0) return;
+      if (seen.has(section)) throw new Error("remote-section-duplicate: " + section);
+      seen.add(section);
       var value = row && row.payload;
       if (section === "meta") {
-        payload.version = Number((value && value.version) || payload.version || currentVersion || 22);
+        if (!value || !Number.isInteger(Number(value.version)) || Number(value.version) < 1) throw new Error("remote-meta-invalid");
+        payload.version = Number(value.version);
         return;
       }
-      if (ARRAY_SECTIONS.indexOf(section) >= 0) payload[section] = Array.isArray(value) ? value : [];
+      if (!Array.isArray(value)) throw new Error("remote-section-invalid: " + section);
+      payload[section] = value;
     });
-    if (!Array.isArray(payload.users) || !Array.isArray(payload.workouts)) return null;
     return payload;
+  }
+
+  function hasCompleteSections(payload) {
+    return payload && payload.version && ARRAY_SECTIONS.every(function (key) { return Array.isArray(payload[key]); });
   }
 
   function maxRemoteUpdatedAt(rows) {
@@ -111,9 +120,10 @@
   }
 
   function recordUpdatedAt(record, fallback) {
-    var raw = record && (record.updatedAt || record.modifiedAt || record.createdAt || record.endedAt);
-    var parsed = raw ? new Date(raw).getTime() : 0;
-    if (isFinite(parsed) && parsed > 0) return parsed;
+    var parsed = Math.max.apply(null, ["updatedAt", "modifiedAt", "usedAt", "endedAt", "createdAt"].map(function (key) {
+      return Date.parse(record && record[key]) || 0;
+    }));
+    if (parsed > 0) return parsed;
     var fallbackParsed = fallback ? new Date(fallback).getTime() : 0;
     return isFinite(fallbackParsed) ? fallbackParsed : 0;
   }
@@ -183,14 +193,20 @@
     var firstPayload = (first && first.payload) || {};
     var secondPayload = (second && second.payload) || {};
     var payload = {
-      version: Math.max(Number(firstPayload.version || 0), Number(secondPayload.version || 0), Number(currentVersion || 22)),
+      // Copying older data between tables must not mark application migrations as complete.
+      version: Math.max(Number(firstPayload.version || 1), Number(secondPayload.version || 1)),
     };
     ARRAY_SECTIONS.forEach(function (section) {
+      if (!Array.isArray(firstPayload[section]) || !Array.isArray(secondPayload[section]) ||
+          sameJson(firstPayload[section], secondPayload[section])) {
+        payload[section] = firstPayload[section] || secondPayload[section] || [];
+        return;
+      }
       payload[section] = mergeRemoteArraySection(
         section,
         Array.isArray(firstPayload[section]) ? firstPayload[section] : [],
         Array.isArray(secondPayload[section]) ? secondPayload[section] : [],
-        first && first.updatedAt,
+        first && (first.sectionTimes ? first.sectionTimes[section] : first.updatedAt),
         second && second.updatedAt
       );
     });
@@ -203,10 +219,12 @@
     var request = client.from(table).select("section,payload,updated_at").eq("state_id", stateId);
     var result = await withTimeout(request, options.timeoutMs, "remote-load-timeout");
     if (result.error) throw result.error;
-    var payload = assemblePayloadFromRemoteSections(result.data || [], options.currentVersion || 22);
-    return payload
-      ? { payload: payload, updatedAt: maxRemoteUpdatedAt(result.data), mode: "sectioned", tableAvailable: true }
-      : { payload: null, updatedAt: "", mode: "sectioned", tableAvailable: true };
+    var payload = assemblePayloadFromRemoteSections(result.data);
+    var sectionTimes = {};
+    result.data.forEach(function (row) {
+      if (SECTION_KEYS.indexOf(row.section) >= 0) sectionTimes[row.section] = row.updated_at;
+    });
+    return { payload: payload, updatedAt: maxRemoteUpdatedAt(result.data), sectionTimes: sectionTimes, mode: "sectioned" };
   }
 
   async function fetchLegacyRemotePayload(client, options) {
@@ -215,63 +233,229 @@
     var request = client.from(table).select("payload, updated_at").eq("id", stateId).maybeSingle();
     var result = await withTimeout(request, options.timeoutMs, "remote-load-timeout");
     if (result.error) throw result.error;
-    return result.data && result.data.payload
+    if (result.data) {
+      var payload = result.data.payload;
+      if (!payload || !Array.isArray(payload.users) || !Array.isArray(payload.workouts) ||
+          ARRAY_SECTIONS.some(function (key) { return key in payload && !Array.isArray(payload[key]); })) {
+        throw new Error("remote-legacy-invalid");
+      }
+    }
+    return result.data
       ? { payload: result.data.payload, updatedAt: result.data.updated_at || "", mode: "legacy", tableAvailable: true }
       : { payload: null, updatedAt: "", mode: "legacy", tableAvailable: true };
   }
 
-  async function fetchHybridRemotePayload(client, options) {
-    var sectioned = null;
-    var legacy = null;
-    var sectionedError = null;
-    var legacyError = null;
-    var sectionedTableMissing = false;
-
+  async function readAvailableTable(request) {
     try {
-      sectioned = await fetchSectionedRemotePayload(client, options);
+      return await request;
     } catch (error) {
-      sectionedError = error;
-      sectionedTableMissing = isMissingRemoteTableError(error);
+      if (isMissingRemoteTableError(error)) return null;
+      throw error;
     }
+  }
 
-    try {
-      legacy = await fetchLegacyRemotePayload(client, options);
-    } catch (error) {
-      legacyError = error;
+  function sameJson(first, second) {
+    if (first === second) return true;
+    if (!first || !second || typeof first !== "object" || typeof second !== "object") return false;
+    if (Array.isArray(first) !== Array.isArray(second)) return false;
+    var keys = Object.keys(first);
+    return keys.length === Object.keys(second).length && keys.every(function (key) {
+      return Object.prototype.hasOwnProperty.call(second, key) && sameJson(first[key], second[key]);
+    });
+  }
+
+  function recordMap(section, records) {
+    var indexed = new Map();
+    for (var index = 0; index < (records || []).length; index++) {
+      var record = records[index];
+      var key = remoteRecordKey(section, record, index);
+      if (!key || indexed.has(key)) return null;
+      indexed.set(key, record);
     }
+    return indexed;
+  }
 
-    if (sectioned && sectioned.payload && legacy && legacy.payload) {
-      var mergedPayload = mergeRemotePayloadSnapshots(sectioned, legacy, options.currentVersion || 22);
-      return {
-        payload: mergedPayload,
-        updatedAt: [sectioned.updatedAt, legacy.updatedAt].filter(Boolean).sort().pop() || "",
-        mode: "hybrid",
-        needsSave: String(sectioned.updatedAt || "") !== String(legacy.updatedAt || ""),
-      };
+  // Store only changed records with the cache, including the old value needed
+  // to distinguish a local edit from a change another browser already saved.
+  function changesSince(base, next) {
+    var changes = [];
+    if (base.version !== next.version) changes.push({section: "meta", before: base.version, after: next.version});
+    ARRAY_SECTIONS.forEach(function (section) {
+      if (sameJson(base[section] || [], next[section] || [])) return;
+      var old = recordMap(section, base[section]);
+      var current = recordMap(section, next[section]);
+      if (!old || !current) {
+        // Older caches may contain duplicate or missing IDs. Compare these lists as one value.
+        changes.push({section: section, whole: true, before: base[section] || [], after: next[section] || []});
+        return;
+      }
+      current.forEach(function (record, key) {
+        if (!sameJson(old.get(key), record)) changes.push({section: section, key: key, before: old.get(key), after: record});
+      });
+      old.forEach(function (record, key) {
+        if (!current.has(key)) changes.push({section: section, key: key, before: record});
+      });
+    });
+    return changes;
+  }
+
+  function isObject(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  }
+
+  function mergeRoster(before, local, online, path, conflicts, preferLocal) {
+    function statuses(entry) {
+      var states = new Map();
+      ["attendees","present","absent"].forEach(function (list) {
+        (entry[list] || []).forEach(function (user) { states.set(user, list); });
+      });
+      return states;
     }
+    var versions = [before, local, online].map(statuses);
+    var users = new Set(versions.flatMap(function (states) { return Array.from(states.keys()); }));
+    var roster = { attendees: [], present: [], absent: [] };
+    users.forEach(function (user) {
+      var state = mergeField(versions[0].get(user), versions[1].get(user), versions[2].get(user),
+        path.concat("presença", user), conflicts, preferLocal);
+      if (state) roster.attendees.push(user);
+      if (state === "present" || state === "absent") roster[state].push(user);
+    });
+    return roster;
+  }
 
-    if (sectioned && sectioned.payload) {
-      return {
-        payload: sectioned.payload,
-        updatedAt: sectioned.updatedAt || "",
-        mode: "sectioned",
-        needsSave: !legacyError,
-      };
+  function mergeField(before, local, online, path, conflicts, preferLocal) {
+    if (sameJson(before, local) || sameJson(local, online)) return online;
+    if (sameJson(before, online)) return local;
+    if (isObject(before) && isObject(local) && isObject(online)) {
+      var output = Object.assign({}, online);
+      var roster = path[0] === "classes" && path.length === 2 ? mergeRoster(before, local, online, path, conflicts, preferLocal) : null;
+      if (roster) Object.assign(output, roster);
+      new Set(Object.keys(before).concat(Object.keys(local))).forEach(function (key) {
+        if (roster && Object.hasOwn(roster, key)) return;
+        var merged = mergeField(before[key], local[key], online[key], path.concat(key), conflicts, preferLocal);
+        if (merged === undefined) delete output[key];
+        else output[key] = merged;
+      });
+      return output;
     }
-
-    if (legacy && legacy.payload) {
-      return {
-        payload: legacy.payload,
-        updatedAt: legacy.updatedAt || "",
-        mode: "legacy",
-        needsSave: !sectionedTableMissing && !sectionedError,
-      };
+    var field = path[path.length - 1];
+    if ([before, local, online].every(Array.isArray)) {
+      if (field === "boostBy") {
+        return Array.from(new Set(online.filter(function (id) { return !before.includes(id) || local.includes(id); })
+          .concat(local.filter(function (id) { return !before.includes(id); }))));
+      }
+      if (field === "comments" && [before, local, online].every(function (list) {
+        return list.every(function (item) { return item && item.id; }) && new Set(list.map(function (item) { return item.id; })).size === list.length;
+      })) {
+        var versions = [before, local, online].map(function (list) { return new Map(list.map(function (item) { return [item.id, item]; })); });
+        var ids = new Set(online.concat(local).map(function (item) { return item.id; }));
+        return Array.from(ids, function (id) {
+          return mergeField(versions[0].get(id), versions[1].get(id), versions[2].get(id), path.concat(id), conflicts, preferLocal);
+        }).filter(Boolean);
+      }
     }
+    if (["updatedAt", "modifiedAt"].includes(field) && Date.parse(local) && Date.parse(online)) {
+      return Date.parse(local) > Date.parse(online) ? local : online;
+    }
+    conflicts.add(path.join(" / "));
+    return preferLocal ? local : online;
+  }
 
-    if (legacyError && sectionedError && !sectionedTableMissing) throw legacyError;
-    if (legacyError && !sectionedTableMissing) throw legacyError;
-    if (sectionedError && !sectionedTableMissing) throw sectionedError;
-    return { payload: null, updatedAt: "", mode: sectionedTableMissing ? "legacy" : "hybrid", needsSave: false };
+  function applyChanges(online, changes, preferLocal) {
+    var payload = Object.assign({}, online);
+    var indexes = new Map();
+    var conflicts = new Set();
+    changes.forEach(function (edit) {
+      if (edit.section === "meta") {
+        payload.version = Math.max(Number(online.version || 1), Number(edit.after || 1));
+        return;
+      }
+      if (!ARRAY_SECTIONS.includes(edit.section)) throw new Error("unknown-local-section");
+      if (edit.whole) {
+        payload[edit.section] = mergeField(edit.before, edit.after, online[edit.section] || [], [edit.section], conflicts, preferLocal);
+        return;
+      }
+      if (!indexes.has(edit.section)) indexes.set(edit.section, recordMap(edit.section, online[edit.section]));
+      var records = indexes.get(edit.section);
+      if (!records) throw new Error("remote-record-key-ambiguous: " + edit.section);
+      var value = mergeField(edit.before, edit.after, records.get(edit.key), [edit.section, edit.key], conflicts, preferLocal);
+      if (value === undefined) records.delete(edit.key);
+      else records.set(edit.key, value);
+    });
+    indexes.forEach(function (records, section) { payload[section] = Array.from(records.values()); });
+    ARRAY_SECTIONS.forEach(function (section) { if (!payload[section]) payload[section] = []; });
+    return {payload: payload, conflicts: Array.from(conflicts)};
+  }
+
+  // Each repair touches only rows read by this client. An intervening edit causes a fresh read.
+  async function repairRow(client, table, keys, payload, previousTime, exists, options) {
+    var row = Object.assign({ payload: payload, updated_at: options.updatedAt }, keys);
+    var columns = Object.keys(keys);
+    var query;
+    if (exists) {
+      query = client.from(table).update({ payload: payload, updated_at: options.updatedAt });
+      columns.forEach(function (key) { query = query.eq(key, keys[key]); });
+      query = previousTime == null ? query.is("updated_at", null) : query.eq("updated_at", previousTime);
+    } else {
+      query = client.from(table).upsert(row, { onConflict: columns.join(","), ignoreDuplicates: true });
+    }
+    var result = await withTimeout(query.select(columns[0]), options.timeoutMs, "remote-save-timeout");
+    if (result.error) throw result.error;
+    if (!result.data || result.data.length !== 1) throw new Error("remote-changed-during-repair");
+  }
+
+  async function fetchHybridRemotePayload(client, options, retries = 2) {
+    // Two REST reads can straddle a transaction. Bracket the section read with
+    // the legacy revision before treating any difference as a damaged mirror.
+    var legacy = await readAvailableTable(fetchLegacyRemotePayload(client, options));
+    var sectioned = await readAvailableTable(fetchSectionedRemotePayload(client, options));
+    if (legacy && sectioned) {
+      var headQuery = client.from(options.onlineStateTable || "hpbox_pilot_state")
+        .select("updated_at").eq("id", options.onlineStateId || "hpbox-pilot").maybeSingle();
+      var head = await withTimeout(headQuery, options.timeoutMs, "remote-load-timeout");
+      if (head.error) throw head.error;
+      if (Boolean(head.data) !== Boolean(legacy.payload) || (head.data && (head.data.updated_at || "") !== legacy.updatedAt)) {
+        if (retries > 0) return fetchHybridRemotePayload(client, options, retries - 1);
+        throw new Error("remote-busy");
+      }
+    }
+    if (!sectioned && !legacy) throw new Error("remote-state-tables-missing");
+    if (sectioned && sectioned.payload && !hasCompleteSections(sectioned.payload) && !(legacy && legacy.payload)) {
+      throw new Error("remote-sections-incomplete");
+    }
+    if (!sectioned || !legacy) return sectioned || legacy;
+    if (!sectioned.payload && !legacy.payload) return { payload: null, mode: "hybrid" };
+
+    var merged = mergeRemotePayloadSnapshots(sectioned, legacy, options.currentVersion);
+    var legacyPayload = Object.assign({}, legacy.payload, merged);
+    var repairLegacy = !sameJson(legacy.payload, legacyPayload);
+    var stateId = options.onlineStateId || "hpbox-pilot";
+    var changedRows = createSectionedRemoteRows(merged, options).filter(function (row) {
+      if (!sectioned.payload || !(row.section in sectioned.sectionTimes)) return true;
+      var value = row.section === "meta" ? { version: sectioned.payload.version } : sectioned.payload[row.section];
+      return !sameJson(value, row.payload);
+    });
+    return {
+      payload: legacyPayload,
+      updatedAt: [sectioned.updatedAt, legacy.updatedAt].filter(Boolean).sort().pop() || "",
+      mode: "hybrid",
+      needsSave: repairLegacy || changedRows.length > 0,
+      repair: async function () {
+        var writeOptions = Object.assign({}, options, { updatedAt: new Date().toISOString() });
+        if (repairLegacy) {
+          await repairRow(client, options.onlineStateTable || "hpbox_pilot_state", { id: stateId },
+            legacyPayload, legacy.updatedAt || null, Boolean(legacy.payload), writeOptions);
+        }
+        // Wait for every in-flight row before the caller can retry or start another save.
+        var outcomes = await Promise.allSettled(changedRows.map(function (row) {
+          return repairRow(client, options.onlineStateSectionsTable || "hpbox_pilot_state_sections",
+            { state_id: stateId, section: row.section }, row.payload, sectioned.sectionTimes[row.section],
+            row.section in sectioned.sectionTimes, writeOptions);
+        }));
+        var failed = outcomes.find(function (outcome) { return outcome.status === "rejected"; });
+        if (failed) throw failed.reason;
+      },
+    };
   }
 
   async function fetchRemotePayload(client, options) {
@@ -280,7 +464,10 @@
     if (shouldTrySectionedRemoteState(options.remoteStateMode)) {
       try {
         var sectioned = await fetchSectionedRemotePayload(client, options);
-        if (sectioned.payload) return sectioned;
+        if (sectioned.payload) {
+          if (!hasCompleteSections(sectioned.payload)) throw new Error("remote-sections-incomplete");
+          return sectioned;
+        }
         if (!shouldAllowLegacyRemoteStateFallback(options.remoteStateMode)) return sectioned;
       } catch (error) {
         if (!shouldAllowLegacyRemoteStateFallback(options.remoteStateMode) || !isMissingRemoteTableError(error)) throw error;
@@ -291,9 +478,9 @@
 
   async function saveSectionedRemotePayload(client, payload, options) {
     var table = options.onlineStateSectionsTable || "hpbox_pilot_state_sections";
-    var request = client
-      .from(table)
-      .upsert(createSectionedRemoteRows(payload, options), { onConflict: "state_id,section" });
+    var rows = createSectionedRemoteRows(payload, options);
+    var target = client.from(table);
+    var request = target.insert(rows);
     var result = await withTimeout(request, options.timeoutMs, "remote-save-timeout");
     if (result.error) throw result.error;
     return { mode: "sectioned" };
@@ -301,61 +488,47 @@
 
   async function saveLegacyRemotePayload(client, payload, options) {
     var table = options.onlineStateTable || "hpbox_pilot_state";
-    var request = client.from(table).upsert(
-      {
-        id: options.onlineStateId || "hpbox-pilot",
-        payload: payload,
-        updated_at: options.updatedAt || new Date().toISOString(),
-      },
-      { onConflict: "id" }
-    );
+    var row = {
+      id: options.onlineStateId || "hpbox-pilot",
+      payload: payload,
+      updated_at: options.updatedAt || new Date().toISOString(),
+    };
+    var target = client.from(table);
+    var request = target.insert(row);
     var result = await withTimeout(request, options.timeoutMs, "remote-save-timeout");
     if (result.error) throw result.error;
     return { mode: "legacy" };
   }
 
-  async function saveHybridRemotePayload(client, payload, options) {
-    var legacySaved = false;
-    var sectionedSaved = false;
-    var legacyError = null;
-    var sectionedError = null;
-
-    try {
-      await saveLegacyRemotePayload(client, payload, options);
-      legacySaved = true;
-    } catch (error) {
-      legacyError = error;
-    }
-
-    try {
-      await saveSectionedRemotePayload(client, payload, options);
-      sectionedSaved = true;
-    } catch (error) {
-      if (!isMissingRemoteTableError(error)) sectionedError = error;
-    }
-
-    if (legacySaved && sectionedSaved) return { mode: "hybrid" };
-    if (legacySaved) return { mode: "legacy" };
-    if (sectionedSaved) return { mode: "sectioned" };
-    throw legacyError || sectionedError || new Error("remote-save-failed");
-  }
-
   async function saveRemotePayload(client, payload, options) {
     options = options || {};
-    if (isHybridMode(options.remoteStateMode)) return saveHybridRemotePayload(client, payload, options);
-    if (shouldTrySectionedRemoteState(options.remoteStateMode)) {
-      try {
-        return await saveSectionedRemotePayload(client, payload, options);
-      } catch (error) {
-        if (!shouldAllowLegacyRemoteStateFallback(options.remoteStateMode) || !isMissingRemoteTableError(error)) throw error;
-      }
+    if (options.initializeMode) {
+      // One atomic insert claims an empty database. Hybrid fills the mirror on its next read.
+      return options.initializeMode === "sectioned"
+        ? saveSectionedRemotePayload(client, payload, options)
+        : saveLegacyRemotePayload(client, payload, options);
     }
-    return saveLegacyRemotePayload(client, payload, options);
+    if (!options.expected || !options.mode) throw new Error("remote-base-missing");
+    var result = await withTimeout(client.rpc("hpbox_save_state_v1", {
+      p_state_id: options.onlineStateId || "hpbox-pilot",
+      p_mode: options.mode,
+      p_expected: options.expected,
+      p_next: payload,
+    }), options.timeoutMs, "remote-save-timeout");
+    if (result.error) {
+      if (result.error.code === "PGRST202" || result.error.code === "42883") throw new Error("remote-migration-required");
+      throw result.error;
+    }
+    if (!result.data || typeof result.data.conflict !== "boolean" ||
+        (!result.data.conflict && !result.data.updatedAt)) throw new Error("remote-save-unconfirmed");
+    return result.data;
   }
 
   window.HPBOX_STATE_SYNC = {
     fetchRemotePayload: fetchRemotePayload,
     saveRemotePayload: saveRemotePayload,
+    changesSince: changesSince,
+    applyChanges: applyChanges,
     isMissingRemoteTableError: isMissingRemoteTableError,
     mergeRemotePayloadSnapshots: mergeRemotePayloadSnapshots,
   };
