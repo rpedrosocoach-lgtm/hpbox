@@ -2656,3 +2656,16 @@ body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-community-panel .score-value {
   right: auto !important;
   margin: 2px 0 0 !important;
 }
+/* TV text without panels */
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .workout-sections .block-card,
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .workout-sections .block-card .block-body,
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .workout-sections .block-card .block-body pre,
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .workout-sections .block-text-columns {
+  background: transparent !important;
+  border-color: transparent !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .workout-sections .block-card .block-body pre {
+  text-shadow: 0 2px 4px rgba(0, 0, 0, .85), 0 0 2px rgba(0, 0, 0, .8) !important;
+}
