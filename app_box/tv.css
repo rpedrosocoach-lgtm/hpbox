@@ -2459,3 +2459,200 @@ body.tv-hyrox-mode .tv-community-panel {
 body.tv-hyrox-mode .workout-sections {
   top: 100px !important;
 }
+
+
+/* HPBOX TV CrossTraining legibility */
+body:not(.tv-hyrox-mode) .workout-sections .block-card.warmup,
+body:not(.tv-hyrox-mode) .workout-sections .block-card.strength {
+  width: 40% !important;
+}
+body:not(.tv-hyrox-mode) .workout-sections .block-card.wod {
+  left: 42% !important;
+  width: 58% !important;
+}
+body:not(.tv-hyrox-mode) .workout-sections.no-warmup.no-strength .block-card.wod {
+  left: 0 !important;
+  width: 100% !important;
+}
+body:not(.tv-hyrox-mode) .block-card .block-head {
+  height: clamp(38px, 5.1vh, 68px) !important;
+  min-height: 0 !important;
+  background-size: contain !important;
+  background-position: left center !important;
+}
+body:not(.tv-hyrox-mode) .block-card .block-body {
+  top: calc(clamp(38px, 5.1vh, 68px) + 7px) !important;
+  right: 4px !important;
+  padding: 5px 8px !important;
+  box-sizing: border-box !important;
+  background: rgba(8, 15, 24, .62) !important;
+  border-radius: 9px !important;
+  overflow: hidden !important;
+}
+body:not(.tv-hyrox-mode) .block-card .block-body pre {
+  min-width: 0 !important;
+  max-width: 100% !important;
+  font-size: var(--cross-tv-font, clamp(18px, 1.65vw, 32px)) !important;
+  line-height: 1.19 !important;
+  font-weight: 700 !important;
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere !important;
+  word-break: normal !important;
+}
+body:not(.tv-hyrox-mode) .block-card .block-text-columns {
+  min-width: 0 !important;
+  height: auto !important;
+  gap: 16px !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+}
+body:not(.tv-hyrox-mode) .block-card .block-body.is-reading-overflow {
+  overscroll-behavior: contain;
+}
+
+/* Keep the fitted font above the legacy per-block TV rules. */
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .workout-sections .block-card .block-body pre {
+  font-size: var(--cross-tv-font, 22px) !important;
+  line-height: 1.19 !important;
+  height: auto !important;
+  max-height: none !important;
+  overflow: visible !important;
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere !important;
+}
+/* HPBOX TV horizontal layout */
+body:not(.tv-hyrox-mode) .tv-shell .tv-day-strip { display: none !important; }
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid {
+  top: 10px !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-workout-panel {
+  width: 100% !important;
+  bottom: calc(clamp(80px, 13vh, 145px) + 10px) !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-panel-heading {
+  display: flex !important;
+  align-items: center !important;
+  gap: clamp(16px, 3vw, 56px) !important;
+}
+body:not(.tv-hyrox-mode) .tv-panel-heading > div:first-child {
+  min-width: 0 !important;
+  max-width: 55% !important;
+}
+body:not(.tv-hyrox-mode) .tv-pin-slot {
+  display: flex !important;
+  align-items: center !important;
+}
+body.tv-hyrox-mode .tv-pin-slot { display: none !important; }
+body:not(.tv-hyrox-mode) .tv-pin-slot .tv-class-pin-block:not(.is-hidden) {
+  display: grid !important;
+  grid-template-columns: auto auto !important;
+  gap: 0 12px !important;
+  padding: 5px 12px !important;
+  border: 1px solid rgba(255,211,106,.4) !important;
+  border-radius: 10px !important;
+  background: rgba(8,15,24,.82) !important;
+}
+body:not(.tv-hyrox-mode) .tv-pin-slot .class-pin-heading {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: flex-start !important;
+  justify-content: center !important;
+  gap: 1px !important;
+  margin: 0 !important;
+}
+body:not(.tv-hyrox-mode) .tv-pin-slot .class-pin-heading strong { font-size: 13px !important; }
+body:not(.tv-hyrox-mode) .tv-pin-slot .class-pin-code {
+  font-size: clamp(27px, 3vw, 48px) !important;
+  line-height: 1 !important;
+  align-self: center !important;
+}
+body:not(.tv-hyrox-mode) .tv-pin-slot .class-pin-meta {
+  grid-column: 1 / -1 !important;
+  font-size: 12px !important;
+  margin: 2px 0 0 !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-workout-panel .workout-sections {
+  display: grid !important;
+  grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr) minmax(0, 1.7fr) !important;
+  gap: clamp(10px, 1.2vw, 24px) !important;
+  top: 100px !important;
+  bottom: 8px !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-workout-panel .workout-sections.no-warmup,
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-workout-panel .workout-sections.no-strength {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr) !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-workout-panel .workout-sections.no-warmup.no-strength {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-workout-panel .workout-sections .block-card {
+  position: relative !important;
+  inset: auto !important;
+  width: auto !important;
+  height: auto !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .workout-sections .block-text-columns {
+  grid-template-columns: minmax(0, 1fr) !important;
+  gap: 0 !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-community-panel {
+  width: 100% !important;
+  height: clamp(80px, 13vh, 145px) !important;
+  top: auto !important;
+  bottom: 0 !important;
+  padding: 5px 10px !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-community-panel > .community-block:not(.tv-class-pin-block):not(.tv-activity-block) {
+  display: grid !important;
+  grid-template-columns: clamp(110px, 12vw, 230px) minmax(0, 1fr) !important;
+  grid-template-rows: minmax(0, 1fr) !important;
+  align-items: center !important;
+  padding: 5px 8px !important;
+  gap: 8px !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-community-panel .score-list {
+  position: relative !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  overflow: hidden !important;
+  scroll-behavior: smooth !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-community-panel .score-row {
+  flex: 0 0 max(170px, calc((100% - 32px) / 5)) !important;
+  margin: 0 !important;
+  padding: 5px 8px 5px 38px !important;
+  min-width: 0 !important;
+  min-height: 48px !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-community-panel .score-name {
+  font-size: clamp(13px, 1.1vw, 21px) !important;
+  line-height: 1.15 !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-community-panel .score-value {
+  position: static !important;
+  font-size: clamp(14px, 1.15vw, 22px) !important;
+  line-height: 1.1 !important;
+}
+
+/* Horizontal layout: clear the previous named grid areas and alignment. */
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-panel-heading {
+  justify-content: flex-start !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-panel-heading > div:first-child {
+  flex: 0 1 auto !important;
+  width: auto !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-workout-panel .workout-sections {
+  grid-template-areas: none !important;
+  grid-template-rows: minmax(0, 1fr) !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-workout-panel .workout-sections .block-card {
+  grid-area: auto !important;
+}
+body:not(.tv-hyrox-mode) .tv-shell .tv-grid .tv-community-panel .score-value {
+  top: auto !important;
+  right: auto !important;
+  margin: 2px 0 0 !important;
+}

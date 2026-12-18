@@ -337,12 +337,100 @@ function normalizePublicState(state) {
   };
 }
 
+
+// Fit each CrossTraining block independently. Very long blocks scroll slowly
+// after a reading pause so the remaining lines stay available on the TV.
+const crossTvReading = new Map();
+let crossTvFitFrame = 0;
+function scheduleCrossTvLayoutFit() {
+  if (crossTvFitFrame) cancelAnimationFrame(crossTvFitFrame);
+  crossTvFitFrame = requestAnimationFrame(() => {
+    crossTvFitFrame = 0;
+    fitCrossTvLayout();
+  });
+}
+function fitCrossTvLayout() {
+  if (document.body.classList.contains("tv-hyrox-mode")) return;
+  const cards = document.querySelectorAll(".workout-sections .block-card");
+  cards.forEach((card) => {
+    const body = card.querySelector(".block-body");
+    if (!body) return;
+    body.classList.remove("is-reading-overflow");
+    card.style.removeProperty("--cross-tv-font");
+    const width = card.getBoundingClientRect().width;
+    const height = body.clientHeight;
+    if (!width || !height) return;
+    const base = Math.min(32, Math.max(18, window.innerWidth * .0165));
+    const minimum = Math.min(base, Math.max(14, window.innerHeight * .019));
+    let size = base;
+    const overflowing = () => body.scrollHeight > body.clientHeight + 2 ||
+      body.scrollWidth > body.clientWidth + 2;
+    card.style.setProperty("--cross-tv-font", size + "px");
+    while (overflowing() && size > minimum) {
+      size = Math.max(minimum, size - 1);
+      card.style.setProperty("--cross-tv-font", size + "px");
+    }
+    if (overflowing()) body.classList.add("is-reading-overflow");
+  });
+}
+window.addEventListener("resize", scheduleCrossTvLayoutFit);
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(scheduleCrossTvLayoutFit);
+}
+window.setInterval(() => {
+  const liveKeys = new Set();
+  document.querySelectorAll(".workout-sections .block-body.is-reading-overflow").forEach((body) => {
+    const card = body.closest(".block-card");
+    const key = card.classList.contains("warmup") ? "warmup" :
+      card.classList.contains("strength") ? "strength" : "wod";
+    liveKeys.add(key);
+    const content = body.textContent;
+    let reading = crossTvReading.get(key);
+    if (!reading || reading.content !== content) {
+      reading = { content, started: Date.now() };
+      crossTvReading.set(key, reading);
+    }
+    const distance = Math.max(0, body.scrollHeight - body.clientHeight);
+    const travel = distance / 24 * 1000;
+    if (!travel) return;
+    const cycle = 8000 + travel * 2;
+    const elapsed = (Date.now() - reading.started) % cycle;
+    const position = elapsed < 4000 ? 0 : elapsed < 4000 + travel
+      ? (elapsed - 4000) / travel : elapsed < 8000 + travel
+      ? 1 : 1 - (elapsed - 8000 - travel) / travel;
+    body.scrollTop = Math.round(distance * position);
+  });
+  for (const key of crossTvReading.keys()) if (!liveKeys.has(key)) crossTvReading.delete(key);
+}, 100);
+
+function placeTvClassPin(isHyrox) {
+  const pin = tv.els.classPin;
+  const target = document.querySelector(isHyrox ? ".tv-community-panel" : "#tvPinSlot");
+  if (pin && target && pin.parentElement !== target) target.appendChild(pin);
+}
+
+// Rotate the horizontal leaderboard when more results are available.
+let tvScorePage = 0;
+window.setInterval(() => {
+  if (document.body.classList.contains("tv-hyrox-mode")) return;
+  const list = tv.els.topResults;
+  if (!list) return;
+  const rows = [...list.querySelectorAll(".score-row")];
+  if (!rows.length) return;
+  const gap = parseFloat(getComputedStyle(list).columnGap) || 0;
+  const perPage = Math.max(1, Math.floor((list.clientWidth + gap) / (rows[0].offsetWidth + gap)));
+  const pages = Math.ceil(rows.length / perPage);
+  tvScorePage = (tvScorePage + 1) % pages;
+  list.scrollLeft = rows[tvScorePage * perPage].offsetLeft - rows[0].offsetLeft;
+}, 9000);
+
 function renderTv() {
   const date = getSelectedDate();
   const context = getDisplayContext(date);
   const { workout, hyroxWorkout, activeClass, mode } = context;
   const isHyrox = mode === "hyrox";
   document.body.classList.toggle("tv-hyrox-mode", isHyrox);
+  placeTvClassPin(isHyrox);
   tv.els.title.textContent = isHyrox ? "HYROX" : "Treino de hoje";
   renderTvDateLine(date, activeClass);
   renderDayStrip(date);
@@ -390,6 +478,7 @@ function renderTv() {
   `;
   renderLiveClassPin(workout);
   renderCommunity(workout);
+  scheduleCrossTvLayoutFit();
 }
 
 function renderTvDateLine(date, activeClass = null, time = "") {

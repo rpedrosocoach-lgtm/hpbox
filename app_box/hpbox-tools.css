@@ -1,0 +1,156 @@
+/* Interface tools, scoped to the main application. */
+.hp-tool-bar, .hp-display-tools, .hp-row-tools, .hp-strength-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.hp-week-tools, .hp-pending-results {
+  margin: 0 0 14px;
+  padding: 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  background: #f1f5f9;
+  color: #17212b;
+}
+.hp-tool-button {
+  min-height: 34px !important;
+  padding: 5px 11px !important;
+  font-size: .82rem !important;
+  border-radius: 18px !important;
+}
+.hp-progress-count { margin-left: auto; font-size: .8rem; color: #475569; }
+.hp-tools-dialog {
+  width: min(560px, calc(100vw - 24px));
+  max-height: min(82vh, 760px);
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid #cbd5e1;
+  border-radius: 16px;
+  background: #f8fafc;
+  color: #17212b;
+  box-shadow: 0 18px 60px #0004;
+  z-index: 1000;
+}
+.hp-tools-dialog::backdrop { background: #0f172a88; }
+.hp-dialog-head, .hp-tool-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.hp-dialog-head h2 { margin: 0; font-size: 1.15rem; }
+.hp-dialog-body { display: grid; gap: 12px; margin-top: 16px; }
+.hp-dialog-body p, .hp-dialog-body ul { margin: 0; }
+.hp-tool-field {
+  display: grid;
+  gap: 4px;
+  font-size: .8rem;
+  font-weight: 700;
+}
+.hp-tool-field input, .hp-tool-field select, .hp-calendar input {
+  width: auto !important;
+  max-width: 100%;
+  min-height: 34px !important;
+  padding: 5px 9px;
+  font-size: .9rem !important;
+}
+.hp-tool-list { display: grid; gap: 6px; max-height: 42vh; overflow: auto; }
+.hp-tool-list-row { padding: 8px; border: 1px solid #cbd5e1; border-radius: 8px; }
+.hp-strength-tools { margin: 8px 0; }
+.hp-strength-tools .hp-tool-field { display: flex; align-items: center; gap: 8px; }
+.hp-row-tools { justify-content: flex-end; margin: 2px 0 5px; }
+.hp-row-tools .hp-tool-button { min-height: 26px !important; padding: 2px 8px !important; }
+.hp-drag-handle { cursor: grab; padding: 3px 8px; user-select: none; }
+.hp-calendar { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; font-weight: 700; }
+.hp-pending-results summary { cursor: pointer; font-weight: 700; }
+.hp-pending-results .hp-tool-bar { margin-top: 8px; }
+.hp-personal-history { margin-bottom: 16px; }
+.hp-load-suggestion {
+  display: block;
+  margin-top: 4px;
+  padding: 3px 8px;
+  border: 1px solid #94a3b8;
+  border-radius: 14px;
+  background: transparent;
+  color: inherit;
+  font-size: .7rem;
+  cursor: pointer;
+}
+.hp-progress-chart { margin: 12px 0 0; color: inherit; }
+.hp-progress-chart svg { display: block; width: min(100%, 360px); }
+.hp-progress-chart small { font-size: .75rem; }
+#hp-tools-feedback {
+  position: fixed;
+  right: 16px;
+  bottom: 82px;
+  z-index: 1100;
+  padding: 8px 14px;
+  border-radius: 20px;
+  background: #17212b;
+  color: white;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .15s;
+}
+#hp-tools-feedback.visible { opacity: 1; }
+@media (min-width: 1024px) {
+  body.hp-sidebar-small.admin-navigation-sidebar { padding-left: 64px !important; }
+  body.hp-sidebar-small.admin-navigation-sidebar .bottom-nav,
+  body.hp-sidebar-small.admin-navigation-sidebar .admin-tabs { width: 64px !important; padding-inline: 8px; }
+  body.hp-sidebar-small.admin-navigation-sidebar .nav-button { justify-content: center !important; padding-inline: 4px !important; }
+  body.hp-sidebar-small.admin-navigation-sidebar .nav-button span { display: none; }
+  body.hp-sidebar-small.admin-navigation-sidebar .admin-tabs .tab { font-size: 0 !important; padding: 8px !important; text-align: center; }
+  body.hp-sidebar-small.admin-navigation-sidebar .admin-tabs .tab::after {
+    content: attr(data-hp-short);
+    font-size: 12px;
+  }
+}
+body.hp-dark { background: #101820; color: #e2e8f0; color-scheme: dark; }
+body.hp-dark .app-shell, body.hp-dark .panel, body.hp-dark .panel-header,
+body.hp-dark .panel-body, body.hp-dark .result-section, body.hp-dark .item-card,
+body.hp-dark .workout-block, body.hp-dark .status-tile, body.hp-dark .side-panel,
+body.hp-dark .hp-tools-dialog, body.hp-dark .hp-week-tools, body.hp-dark .hp-pending-results {
+  background-color: #1c2732;
+  color: #e2e8f0;
+  border-color: #415161;
+}
+body.hp-dark input, body.hp-dark select, body.hp-dark textarea,
+body.hp-dark .btn.secondary, body.hp-dark .weekly-cell, body.hp-dark .builder-set-row {
+  background-color: #263440 !important;
+  color: #f1f5f9 !important;
+  border-color: #536475 !important;
+}
+body.hp-dark .item-sub, body.hp-dark .hp-progress-count, body.hp-dark .panel-kicker,
+body.hp-dark .field > span, body.hp-dark .hp-tool-field { color: #b7c6d5; }
+@media (max-width: 600px) {
+  .hp-week-tools, .hp-pending-results { padding: 8px; gap: 6px; }
+  .hp-progress-count { margin-left: 0; width: 100%; }
+  .hp-tools-dialog { padding: 14px; }
+  .hp-display-tools { gap: 4px; }
+  .hp-tool-button { min-height: 36px !important; }
+}
+/* Compact desktop Admin, independent of browser zoom and other views. */
+@media (min-width: 1024px) {
+  body.admin-desktop-view .app-shell {
+    zoom: .85;
+    width: 117.6470588% !important;
+    max-width: none !important;
+    margin: 0 !important;
+  }
+  body.admin-desktop-view .admin-editor {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  body.admin-desktop-view .admin-section,
+  body.admin-desktop-view .weekly-programming-tester {
+    min-width: 0 !important;
+    max-width: 100% !important;
+  }
+  body.admin-navigation-sidebar.admin-desktop-view {
+    padding-left: 147.9px !important;
+  }
+  body.hp-sidebar-small.admin-navigation-sidebar.admin-desktop-view {
+    padding-left: 54.4px !important;
+  }
+  body.admin-desktop-view .hp-tools-dialog { zoom: .85; }
+}
