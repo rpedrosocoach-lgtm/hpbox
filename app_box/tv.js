@@ -756,10 +756,9 @@ function localDateTime(date, time) {
 
 function renderBlock(kind, title, text) {
   const cleaned = cleanBlockText(text);
-  const twoColumn =
-    (kind === "strength" && shouldSplitStrengthText(cleaned)) ||
-    (kind === "wod" && shouldSplitWodText(cleaned));
-  const body = twoColumn ? renderTwoColumnText(cleaned) : `<pre>${escapeHtml(cleaned)}</pre>`;
+  // Keep the original line breaks in a single text block for the TV layout.
+  const twoColumn = false;
+  const body = `<pre>${escapeHtml(cleaned)}</pre>`;
   return `
     <article class="block-card ${escapeAttr(kind)}${twoColumn ? " is-two-column" : ""}">
       <div class="block-head"><h3>${escapeHtml(title)}</h3></div>
@@ -1235,7 +1234,7 @@ function normalizeHyroxBlocks(blocks = []) {
       type: normalizeHyroxBlockType(block?.type),
       title: String(block?.title || getHyroxBlockTypeLabel(block?.type)).trim(),
       duration: String(block?.duration || block?.scheme || "").trim(),
-      content: String(block?.content || block?.body || block?.text || "").replace(/\r\n/g, "\n").trim(),
+      content: String(block?.content || block?.body || block?.text || "").replace(/\r\n?/g, "\n").trim(),
     }));
 }
 
@@ -1255,8 +1254,7 @@ function normalizeWorkoutBlocks(workout) {
 
 function cleanBlockText(text) {
   return String(text || "")
-    .replace(/\r\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
+    .replace(/\r\n?/g, "\n")
     .trim();
 }
 
